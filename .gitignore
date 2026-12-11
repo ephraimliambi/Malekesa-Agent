@@ -1,0 +1,67 @@
+
+# ==================================
+# MALEKESA AGENT - GITIGNORE
+# ==================================
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# API credentials
+secrets/
+credentials/
+*.pem
+*.key
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Private business data
+private/
+data/
+backups/
+uploads/
+
+# Generated reports only
+reports/generated/
+documents/generated/
+
+# Existing confidential report
+/Rapport_Semaine_49.pdf
+
+# Temporary files
+*.tmp
+*.log
+*.bak
+
+# Operating system
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE settings
+.vscode/
+.idea/
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Distribution
+build/
+dist/
+*.egg-info/

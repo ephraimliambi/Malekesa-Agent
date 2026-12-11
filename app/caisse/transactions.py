@@ -1,0 +1,139 @@
+
+"""
+MALEKESA AGENT
+Module: Transactions et répartition financière
+Gestion financière du Moulin à Riz - Malekesa, Congo
+"""
+
+from decimal import Decimal, ROUND_HALF_UP
+
+
+# ==================================================
+# 1. CONFIGURATION DES HUIT ALLOCATIONS
+# ==================================================
+
+ALLOCATIONS = {
+    "Personnel": Decimal("20"),
+    "Carburant et Lubrifiant": Decimal("27"),
+    "Entretien et Réparation": Decimal("5"),
+    "Pièces de Rechange": Decimal("8"),
+    "Gestion et Administration": Decimal("10"),
+    "Contributions et Taxes": Decimal("5"),
+    "Amortissement": Decimal("15"),
+    "Rétribution du Capital": Decimal("10"),
+}
+
+TOTAL_POURCENTAGE = sum(ALLOCATIONS.values())
+
+CENTIME = Decimal("0.01")
+
+
+# ==================================================
+# 2. CALCUL FINANCIER
+# ==================================================
+
+def calculer_repartition(entree, sortie):
+
+    entree = Decimal(str(entree))
+    sortie = Decimal(str(sortie))
+
+    if entree < 0 or sortie < 0:
+        raise ValueError("Les montants doivent être positifs ou nuls.")
+
+    if TOTAL_POURCENTAGE != Decimal("100"):
+        raise ValueError("Erreur : les allocations ne totalisent pas 100 %.")
+
+    solde = entree - sortie
+
+    resultat = {
+        "entree": entree,
+        "sortie": sortie,
+        "solde_a_ventiler": solde,
+        "statut": None,
+        "allocations": {},
+    }
+
+    # CAS 1 : PERTE
+    if solde < 0:
+        resultat["statut"] = "PERTE"
+        return resultat
+
+    # CAS 2 : ÉQUILIBRE
+    if solde == 0:
+        resultat["statut"] = "EQUILIBRE"
+        return resultat
+
+    # CAS 3 : BÉNÉFICE
+    resultat["statut"] = "BENEFICE"
+
+    noms = list(ALLOCATIONS.keys())
+    montant_attribue = Decimal("0")
+
+    for nom in noms[:-1]:
+
+        pourcentage = ALLOCATIONS[nom]
+
+        montant = (
+            solde * pourcentage / Decimal("100")
+        ).quantize(CENTIME, rounding=ROUND_HALF_UP)
+
+        resultat["allocations"][nom] = montant
+        montant_attribue += montant
+
+    # Le dernier montant absorbe les éventuels écarts
+    # d'arrondi pour garantir une répartition exacte.
+
+    dernier_nom = noms[-1]
+
+    resultat["allocations"][dernier_nom] = (
+        solde - montant_attribue
+    )
+
+    return resultat
+
+
+# ==================================================
+# 3. AFFICHAGE DU RAPPORT FINANCIER
+# ==================================================
+
+def afficher_repartition(resultat):
+
+    print("\n======================================")
+    print("       MALEKESA AGENT")
+    print("       RAPPORT FINANCIER")
+    print("======================================")
+
+    print(f"Entrée : {resultat['entree']:,.2f}")
+    print(f"Sortie : {resultat['sortie']:,.2f}")
+
+    print("--------------------------------------")
+
+    print(
+        f"Solde à Ventiler : "
+        f"{resultat['solde_a_ventiler']:,.2f}"
+    )
+
+    print(f"Statut : {resultat['statut']}")
+
+    print("--------------------------------------")
+
+    if resultat["statut"] == "PERTE":
+        print("ALERTE : PERTE FINANCIÈRE !")
+        print("Aucune répartition positive effectuée.")
+
+    elif resultat["statut"] == "EQUILIBRE":
+        print("Aucune somme disponible à répartir.")
+
+    else:
+        print("\nDÉTAIL DES HUIT ALLOCATIONS :\n")
+
+        for nom, montant in resultat["allocations"].items():
+            print(f"{nom}: {montant:,.2f}")
+
+        print("--------------------------------------")
+        print(
+            "TOTAL RÉPARTI : "
+            f"{sum(resultat['allocations'].values()):,.2f}"
+        )
+
+    print("======================================")
