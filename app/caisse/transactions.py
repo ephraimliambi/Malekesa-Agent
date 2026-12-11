@@ -23,25 +23,64 @@ ALLOCATIONS = {
     "Rétribution du Capital": Decimal("10"),
 }
 
-TOTAL_POURCENTAGE = sum(ALLOCATIONS.values())
+TOTAL_POURCENTAGE = sum(
+    ALLOCATIONS.values(),
+    Decimal("0")
+)
 
 CENTIME = Decimal("0.01")
 
 
 # ==================================================
-# 2. CALCUL FINANCIER
+# 2. VALIDATION DES ALLOCATIONS
+# ==================================================
+
+def validate_allocation_percentages(allocations):
+    """
+    Vérifie que les huit allocations totalisent exactement 100%.
+    """
+
+    if len(allocations) != 8:
+        raise ValueError(
+            "Erreur : exactement huit catégories "
+            "d'allocation sont requises."
+        )
+
+    total_pourcentage = sum(
+        allocations.values(),
+        Decimal("0")
+    )
+
+    if total_pourcentage != Decimal("100"):
+        raise ValueError(
+            f"Erreur : les allocations ne totalisent pas 100 %. "
+            f"Total actuel : {total_pourcentage} %."
+        )
+
+    return True
+
+
+# ==================================================
+# 3. CALCUL FINANCIER
 # ==================================================
 
 def calculer_repartition(entree, sortie):
 
+    # Validation préalable de la configuration financière
+    validate_allocation_percentages(ALLOCATIONS)
+
     entree = Decimal(str(entree))
     sortie = Decimal(str(sortie))
 
-    if entree < 0 or sortie < 0:
-        raise ValueError("Les montants doivent être positifs ou nuls.")
+    if not entree.is_finite() or not sortie.is_finite():
+        raise ValueError(
+            "Les montants doivent être des nombres finis."
+        )
 
-    if TOTAL_POURCENTAGE != Decimal("100"):
-        raise ValueError("Erreur : les allocations ne totalisent pas 100 %.")
+    if entree < 0 or sortie < 0:
+        raise ValueError(
+            "Les montants doivent être positifs ou nuls."
+        )
 
     solde = entree - sortie
 
@@ -55,18 +94,23 @@ def calculer_repartition(entree, sortie):
 
     # CAS 1 : PERTE
     if solde < 0:
+
         resultat["statut"] = "PERTE"
+
         return resultat
 
     # CAS 2 : ÉQUILIBRE
     if solde == 0:
+
         resultat["statut"] = "EQUILIBRE"
+
         return resultat
 
     # CAS 3 : BÉNÉFICE
     resultat["statut"] = "BENEFICE"
 
     noms = list(ALLOCATIONS.keys())
+
     montant_attribue = Decimal("0")
 
     for nom in noms[:-1]:
@@ -75,13 +119,17 @@ def calculer_repartition(entree, sortie):
 
         montant = (
             solde * pourcentage / Decimal("100")
-        ).quantize(CENTIME, rounding=ROUND_HALF_UP)
+        ).quantize(
+            CENTIME,
+            rounding=ROUND_HALF_UP
+        )
 
         resultat["allocations"][nom] = montant
+
         montant_attribue += montant
 
-    # Le dernier montant absorbe les éventuels écarts
-    # d'arrondi pour garantir une répartition exacte.
+    # Le dernier montant absorbe les écarts d'arrondi.
+    # Cela garantit que le total réparti égale le solde.
 
     dernier_nom = noms[-1]
 
@@ -93,7 +141,7 @@ def calculer_repartition(entree, sortie):
 
 
 # ==================================================
-# 3. AFFICHAGE DU RAPPORT FINANCIER
+# 4. AFFICHAGE DU RAPPORT FINANCIER
 # ==================================================
 
 def afficher_repartition(resultat):
@@ -118,22 +166,37 @@ def afficher_repartition(resultat):
     print("--------------------------------------")
 
     if resultat["statut"] == "PERTE":
+
         print("ALERTE : PERTE FINANCIÈRE !")
         print("Aucune répartition positive effectuée.")
 
     elif resultat["statut"] == "EQUILIBRE":
+
         print("Aucune somme disponible à répartir.")
 
     else:
+
         print("\nDÉTAIL DES HUIT ALLOCATIONS :\n")
 
         for nom, montant in resultat["allocations"].items():
+
             print(f"{nom}: {montant:,.2f}")
 
         print("--------------------------------------")
+
+        total_reparti = sum(
+            resultat["allocations"].values(),
+            Decimal("0")
+        )
+
         print(
             "TOTAL RÉPARTI : "
-            f"{sum(resultat['allocations'].values()):,.2f}"
+            f"{total_reparti:,.2f}"
         )
 
     print("======================================")
+
+
+# ==================================================
+# 5. MODULE READY
+# ==================================================
