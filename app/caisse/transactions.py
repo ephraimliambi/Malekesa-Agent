@@ -1,12 +1,11 @@
-
 """
 MALEKESA AGENT
 Module: Transactions et répartition financière
 Gestion financière du Moulin à Riz - Malekesa, Congo
+Option B: Répartition par Période Financière
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-
 
 # ==================================================
 # 1. CONFIGURATION DES HUIT ALLOCATIONS
@@ -29,7 +28,6 @@ TOTAL_POURCENTAGE = sum(
 )
 
 CENTIME = Decimal("0.01")
-
 
 # ==================================================
 # 2. VALIDATION DES ALLOCATIONS
@@ -59,15 +57,28 @@ def validate_allocation_percentages(allocations):
 
     return True
 
-
 # ==================================================
-# 3. CALCUL FINANCIER
+# 3. CALCUL FINANCIER - OPTION B: PAR PÉRIODE
 # ==================================================
 
-def calculer_repartition(entree, sortie):
+def calculer_repartition(entree, sortie, financial_period_id=None):
+    """
+    Calcule la répartition pour une PÉRIODE entière.
+    
+    entree: total des entrées de la période
+    sortie: total des sorties de la période
+    financial_period_id: id de la période dans financial_periods
+                         -> correspond à period_id en SQL
+    """
 
     # Validation préalable de la configuration financière
     validate_allocation_percentages(ALLOCATIONS)
+
+    if financial_period_id is None:
+        raise ValueError(
+            "Erreur : financial_period_id est requis. "
+            "La répartition se fait par période, pas par transaction."
+        )
 
     entree = Decimal(str(entree))
     sortie = Decimal(str(sortie))
@@ -85,6 +96,7 @@ def calculer_repartition(entree, sortie):
     solde = entree - sortie
 
     resultat = {
+        "financial_period_id": financial_period_id,
         "entree": entree,
         "sortie": sortie,
         "solde_a_ventiler": solde,
@@ -94,16 +106,12 @@ def calculer_repartition(entree, sortie):
 
     # CAS 1 : PERTE
     if solde < 0:
-
         resultat["statut"] = "PERTE"
-
         return resultat
 
     # CAS 2 : ÉQUILIBRE
     if solde == 0:
-
         resultat["statut"] = "EQUILIBRE"
-
         return resultat
 
     # CAS 3 : BÉNÉFICE
@@ -114,7 +122,6 @@ def calculer_repartition(entree, sortie):
     montant_attribue = Decimal("0")
 
     for nom in noms[:-1]:
-
         pourcentage = ALLOCATIONS[nom]
 
         montant = (
@@ -125,12 +132,10 @@ def calculer_repartition(entree, sortie):
         )
 
         resultat["allocations"][nom] = montant
-
         montant_attribue += montant
 
     # Le dernier montant absorbe les écarts d'arrondi.
     # Cela garantit que le total réparti égale le solde.
-
     dernier_nom = noms[-1]
 
     resultat["allocations"][dernier_nom] = (
@@ -138,7 +143,6 @@ def calculer_repartition(entree, sortie):
     )
 
     return resultat
-
 
 # ==================================================
 # 4. AFFICHAGE DU RAPPORT FINANCIER
@@ -151,6 +155,7 @@ def afficher_repartition(resultat):
     print("       RAPPORT FINANCIER")
     print("======================================")
 
+    print(f"Période ID : {resultat['financial_period_id']}")
     print(f"Entrée : {resultat['entree']:,.2f}")
     print(f"Sortie : {resultat['sortie']:,.2f}")
 
@@ -195,7 +200,6 @@ def afficher_repartition(resultat):
         )
 
     print("======================================")
-
 
 # ==================================================
 # 5. MODULE READY
