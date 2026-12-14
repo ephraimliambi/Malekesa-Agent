@@ -1,3 +1,4 @@
+
 """
 ============================================================
 MALEKESA AGENT
@@ -19,7 +20,7 @@ Testing approach:
     - Production database is never modified
 
 Run from the project root:
-    python -m unittest tests.test_periods -v
+    uv run python -m unittest tests.test_periods -v
 
 ============================================================
 """
@@ -31,7 +32,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.caisse import periods
+from app.caisse import periods, transactions
 from app.database import connection as database
 
 
@@ -57,7 +58,12 @@ class TestFinancialPeriods(unittest.TestCase):
     def tearDown(self):
         for item in reversed(self.database_patches):
             item.stop()
+
         self.temp_directory.cleanup()
+
+    # --------------------------------------------------------
+    # HELPER METHODS
+    # --------------------------------------------------------
 
     def create_period(
         self,
@@ -68,7 +74,7 @@ class TestFinancialPeriods(unittest.TestCase):
         return periods.ouvrir_periode(name, start, end)
 
     def add_income(self, period_id, amount=100_000, day="2026-12-14"):
-        return periods.ajouter_transaction(
+        return transactions.ajouter_transaction(
             period_id=period_id,
             transaction_date=day,
             transaction_type="ENTREE",
@@ -77,7 +83,7 @@ class TestFinancialPeriods(unittest.TestCase):
         )
 
     def add_expense(self, period_id, amount=20_000, day="2026-12-15"):
-        return periods.ajouter_transaction(
+        return transactions.ajouter_transaction(
             period_id=period_id,
             transaction_date=day,
             transaction_type="SORTIE",
@@ -87,6 +93,7 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def fetchone(self, sql, params=()):
         conn = database.get_connection()
+
         try:
             return conn.execute(sql, params).fetchone()
         finally:
@@ -121,6 +128,7 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_04_reject_overlapping_period(self):
         self.create_period()
+
         with self.assertRaises(sqlite3.IntegrityError):
             periods.ouvrir_periode(
                 "Période chevauchante", "2026-12-20", "2026-12-26"
@@ -128,6 +136,7 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_05_reject_duplicate_period_name(self):
         self.create_period()
+
         with self.assertRaises(sqlite3.IntegrityError):
             periods.ouvrir_periode(
                 "Semaine test", "2026-12-21", "2026-12-27"
@@ -156,16 +165,19 @@ class TestFinancialPeriods(unittest.TestCase):
         self.assertGreater(transaction_id, 0)
 
         period = periods.get_period(period_id)
+
         self.assertEqual(period["total_entries"], 150_000)
         self.assertEqual(period["total_expenses"], 0)
         self.assertEqual(period["balance_amount"], 150_000)
 
     def test_09_register_expense_transaction(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_000)
         self.add_expense(period_id, 25_000)
 
         period = periods.get_period(period_id)
+
         self.assertEqual(period["total_entries"], 100_000)
         self.assertEqual(period["total_expenses"], 25_000)
         self.assertEqual(period["balance_amount"], 75_000)
@@ -173,7 +185,7 @@ class TestFinancialPeriods(unittest.TestCase):
     def test_10_register_mixed_transaction(self):
         period_id = self.create_period()
 
-        transaction_id = periods.ajouter_transaction(
+        transaction_id = transactions.ajouter_transaction(
             period_id=period_id,
             transaction_date="2026-12-16",
             transaction_type="MIXTE",
@@ -183,7 +195,9 @@ class TestFinancialPeriods(unittest.TestCase):
         )
 
         self.assertGreater(transaction_id, 0)
+
         period = periods.get_period(period_id)
+
         self.assertEqual(period["balance_amount"], 40_000)
 
     def test_11_reject_transaction_outside_period(self):
@@ -214,7 +228,7 @@ class TestFinancialPeriods(unittest.TestCase):
         period_id = self.create_period()
 
         with self.assertRaises(ValueError):
-            periods.ajouter_transaction(
+            transactions.ajouter_transaction(
                 period_id=period_id,
                 transaction_date="2026-12-14",
                 transaction_type="ENTREE",
@@ -227,7 +241,7 @@ class TestFinancialPeriods(unittest.TestCase):
         period_id = self.create_period()
 
         with self.assertRaises(ValueError):
-            periods.ajouter_transaction(
+            transactions.ajouter_transaction(
                 period_id=period_id,
                 transaction_date="2026-12-14",
                 transaction_type="ENTREE",
@@ -248,6 +262,7 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_18_list_periods_by_status(self):
         first_id = self.create_period()
+
         self.create_period(
             name="Semaine suivante",
             start="2026-12-21",
@@ -257,6 +272,7 @@ class TestFinancialPeriods(unittest.TestCase):
         open_periods = periods.lister_periodes(status="OPEN")
 
         self.assertEqual(len(open_periods), 2)
+
         self.assertEqual(
             {item["id"] for item in open_periods},
             {first_id, first_id + 1},
@@ -267,6 +283,7 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_20_period_summary_view(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 80_000)
 
         summary = periods.get_period_summary(period_id)
@@ -283,6 +300,7 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_21_exact_allocation_rounding_preserves_balance(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_003)
 
         closed = periods.fermer_periode(period_id)
@@ -290,10 +308,12 @@ class TestFinancialPeriods(unittest.TestCase):
 
         self.assertEqual(closed["status"], "CLOSED")
         self.assertEqual(len(allocations), 8)
+
         self.assertEqual(
             sum(item["allocation_amount"] for item in allocations),
             100_003,
         )
+
         self.assertEqual(
             sum(item["percentage_basis_points"] for item in allocations),
             10_000,
@@ -301,12 +321,14 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_22_close_period_after_expenses_uses_net_balance(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_000)
         self.add_expense(period_id, 20_000)
 
         periods.fermer_periode(period_id)
 
         allocations = periods.get_allocations(period_id)
+
         self.assertEqual(
             sum(item["allocation_amount"] for item in allocations),
             80_000,
@@ -314,12 +336,17 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_23_closing_creates_all_eight_official_categories(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_000)
 
         periods.fermer_periode(period_id)
+
         allocations = periods.get_allocations(period_id)
 
-        actual_names = {item["category_name"] for item in allocations}
+        actual_names = {
+            item["category_name"] for item in allocations
+        }
+
         expected_names = {
             "Personnel",
             "Carburant et Lubrifiant",
@@ -339,21 +366,37 @@ class TestFinancialPeriods(unittest.TestCase):
         with self.assertRaises(ValueError):
             periods.fermer_periode(period_id)
 
-        self.assertEqual(periods.get_period(period_id)["status"], "OPEN")
-        self.assertEqual(periods.get_allocations(period_id), [])
+        self.assertEqual(
+            periods.get_period(period_id)["status"],
+            "OPEN",
+        )
+
+        self.assertEqual(
+            periods.get_allocations(period_id),
+            [],
+        )
 
     def test_25_reject_closing_negative_balance(self):
         period_id = self.create_period()
+
         self.add_expense(period_id, 10_000)
 
         with self.assertRaises(ValueError):
             periods.fermer_periode(period_id)
 
-        self.assertEqual(periods.get_period(period_id)["status"], "OPEN")
-        self.assertEqual(periods.get_allocations(period_id), [])
+        self.assertEqual(
+            periods.get_period(period_id)["status"],
+            "OPEN",
+        )
+
+        self.assertEqual(
+            periods.get_allocations(period_id),
+            [],
+        )
 
     def test_26_reject_closing_period_twice(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_000)
 
         periods.fermer_periode(period_id)
@@ -363,7 +406,9 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_27_closed_period_rejects_new_transaction(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_000)
+
         periods.fermer_periode(period_id)
 
         with self.assertRaises(ValueError):
@@ -371,6 +416,7 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_28_closing_timestamp_is_recorded(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_000)
 
         closed = periods.fermer_periode(period_id)
@@ -380,7 +426,9 @@ class TestFinancialPeriods(unittest.TestCase):
 
     def test_29_allocations_appear_in_period_summary(self):
         period_id = self.create_period()
+
         self.add_income(period_id, 100_000)
+
         periods.fermer_periode(period_id)
 
         summary = periods.get_period_summary(period_id)

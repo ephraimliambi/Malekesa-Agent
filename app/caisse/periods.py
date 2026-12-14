@@ -18,11 +18,14 @@ Accounting rules:
     - CDF amounts are stored as whole francs (INTEGER).
 
 Responsibilities:
-    - Open and retrieve weekly financial periods.
-    - Register transactions inside an open period.
+    - Open weekly financial periods.
+    - Retrieve financial periods.
+    - Retrieve period history and summaries.
     - Calculate and record the eight cumulative allocations.
-    - Close a period atomically.
-    - Retrieve period history and financial summaries.
+    - Close a financial period atomically.
+
+Transaction registration and retrieval are handled by:
+    app/caisse/transactions.py
 
 The database schema remains the final authority for constraints.
 All write operations use the transaction() context manager.
@@ -30,7 +33,6 @@ All write operations use the transaction() context manager.
 ============================================================
 """
 
-import re
 from datetime import date, datetime
 from typing import Any
 
@@ -42,10 +44,9 @@ from app.database.connection import get_connection, transaction
 # ============================================================
 
 DEFAULT_CURRENCY = "CDF"
+
 EXPECTED_ALLOCATION_COUNT = 8
 EXPECTED_TOTAL_BASIS_POINTS = 10_000
-
-VALID_TRANSACTION_TYPES = {"ENTREE", "SORTIE", "MIXTE"}
 
 
 # ============================================================
@@ -53,45 +54,55 @@ VALID_TRANSACTION_TYPES = {"ENTREE", "SORTIE", "MIXTE"}
 # ============================================================
 
 def _validate_iso_date(value: str, field_name: str) -> date:
-    """Validate a date in strict YYYY-MM-DD format."""
+    """
+    Validate a date in strict YYYY-MM-DD format.
+    """
+
     if not isinstance(value, str):
-        raise ValueError(f"{field_name} doit être une date YYYY-MM-DD.")
+        raise ValueError(
+            f"{field_name} doit être une date YYYY-MM-DD."
+        )
 
     try:
         parsed = date.fromisoformat(value)
+
     except ValueError as exc:
         raise ValueError(
-            f"{field_name} invalide : {value!r}. Format attendu : YYYY-MM-DD."
+            f"{field_name} invalide : {value!r}. "
+            "Format attendu : YYYY-MM-DD."
         ) from exc
 
     if parsed.isoformat() != value:
         raise ValueError(
-            f"{field_name} doit respecter exactement le format YYYY-MM-DD."
+            f"{field_name} doit respecter exactement "
+            "le format YYYY-MM-DD."
         )
 
     return parsed
 
 
-def _validate_cdf_amount(value: Any, field_name: str) -> int:
+def _validate_period_id(period_id: int) -> int:
     """
-    Validate a CDF amount as a non-negative whole number.
+    Validate a financial period identifier.
+    """
 
-    Reject bool, float, Decimal fractions, and numeric strings:
-    silently truncating a financial amount is not acceptable.
-    """
-    if isinstance(value, bool) or not isinstance(value, int):
+    if (
+        isinstance(period_id, bool)
+        or not isinstance(period_id, int)
+        or period_id <= 0
+    ):
         raise ValueError(
-            f"{field_name} doit être un nombre entier de francs CDF."
+            "period_id doit être un identifiant entier positif."
         )
 
-    if value < 0:
-        raise ValueError(f"{field_name} ne peut pas être négatif.")
-
-    return value
+    return period_id
 
 
 def _row_to_dict(row):
-    """Convert sqlite3.Row to a regular dictionary."""
+    """
+    Convert sqlite3.Row to a regular dictionary.
+    """
+
     return dict(row) if row is not None else None
 
 
@@ -109,153 +120,63 @@ def ouvrir_periode(
     Create a new OPEN seven-day financial period.
 
     Example:
+
         ouvrir_periode(
             "Semaine 01 - 2026",
             "2026-12-14",
             "2026-12-20"
         )
 
-    The schema enforces period-name uniqueness, seven-day
-    duration, valid dates, and no overlapping periods.
+    The schema enforces:
+        - Period-name uniqueness.
+        - Seven-day duration.
+        - Valid dates.
+        - No overlapping periods.
+
     The current application workflow accepts CDF only.
+
+    Returns:
+        int: ID of the newly created financial period.
     """
+
     if not isinstance(period_name, str) or not period_name.strip():
-        raise ValueError("Le nom de la période est obligatoire.")
+        raise ValueError(
+            "Le nom de la période est obligatoire."
+        )
 
     start = _validate_iso_date(start_date, "start_date")
     end = _validate_iso_date(end_date, "end_date")
 
     if (end - start).days != 6:
-        raise ValueError("Une période financière doit contenir exactement 7 jours.")
+        raise ValueError(
+            "Une période financière doit contenir exactement 7 jours."
+        )
 
     if currency != DEFAULT_CURRENCY:
-        raise ValueError("La devise actuellement autorisée dans Malekesa Agent est CDF.")
+        raise ValueError(
+            "La devise actuellement autorisée "
+            "dans Malekesa Agent est CDF."
+        )
 
     with transaction() as conn:
+
         cursor = conn.execute(
             """
             INSERT INTO financial_periods
-                (period_name, start_date, end_date, currency, status)
+                (
+                    period_name,
+                    start_date,
+                    end_date,
+                    currency,
+                    status
+                )
             VALUES (?, ?, ?, ?, 'OPEN')
             """,
-            (period_name.strip(), start_date, end_date, DEFAULT_CURRENCY),
-        )
-        return cursor.lastrowid
-
-
-# ============================================================
-# 4. REGISTER A TRANSACTION IN A PERIOD
-# ============================================================
-
-def ajouter_transaction(
-    period_id: int,
-    transaction_date: str,
-    transaction_type: str,
-    description: str,
-    entry_amount: int = 0,
-    exit_amount: int = 0,
-    currency: str = DEFAULT_CURRENCY,
-    reference: str | None = None,
-    recorded_by: str | None = None,
-    notes: str | None = None,
-) -> int:
-    """
-    Register a transaction in an OPEN period.
-
-    Types:
-        ENTREE: entry_amount > 0 and exit_amount = 0
-        SORTIE: exit_amount > 0 and entry_amount = 0
-        MIXTE:  both amounts > 0
-
-    Financial period totals are recalculated by schema triggers.
-    Do not update total_entries, total_expenses, or balance_amount
-    manually in application code.
-    """
-    if isinstance(period_id, bool) or not isinstance(period_id, int) or period_id <= 0:
-        raise ValueError("period_id doit être un identifiant entier positif.")
-
-    transaction_day = _validate_iso_date(
-        transaction_date, "transaction_date"
-    )
-
-    if transaction_type not in VALID_TRANSACTION_TYPES:
-        raise ValueError(
-            "transaction_type doit être ENTREE, SORTIE ou MIXTE."
-        )
-
-    if not isinstance(description, str) or not description.strip():
-        raise ValueError("La description de la transaction est obligatoire.")
-
-    entries = _validate_cdf_amount(entry_amount, "entry_amount")
-    expenses = _validate_cdf_amount(exit_amount, "exit_amount")
-
-    if currency != DEFAULT_CURRENCY:
-        raise ValueError("La devise actuellement autorisée est CDF.")
-
-    if entries == 0 and expenses == 0:
-        raise ValueError("Une transaction doit contenir un montant positif.")
-
-    if transaction_type == "ENTREE" and not (entries > 0 and expenses == 0):
-        raise ValueError("ENTREE exige entry_amount > 0 et exit_amount = 0.")
-
-    if transaction_type == "SORTIE" and not (expenses > 0 and entries == 0):
-        raise ValueError("SORTIE exige exit_amount > 0 et entry_amount = 0.")
-
-    if transaction_type == "MIXTE" and not (entries > 0 and expenses > 0):
-        raise ValueError("MIXTE exige deux montants positifs.")
-
-    with transaction() as conn:
-        period = conn.execute(
-            """
-            SELECT id, start_date, end_date, status, currency
-            FROM financial_periods
-            WHERE id = ?
-            """,
-            (period_id,),
-        ).fetchone()
-
-        if period is None:
-            raise ValueError(f"Période {period_id} introuvable.")
-
-        if period["status"] != "OPEN":
-            raise ValueError(f"La période {period_id} n'est pas ouverte.")
-
-        if period["currency"] != DEFAULT_CURRENCY:
-            raise ValueError("La période n'est pas configurée en CDF.")
-
-        if not (period["start_date"] <= transaction_day.isoformat() <= period["end_date"]):
-            raise ValueError(
-                "La date de transaction doit être comprise dans la période."
-            )
-
-        cursor = conn.execute(
-            """
-            INSERT INTO transactions
-                (
-                    period_id,
-                    transaction_date,
-                    transaction_type,
-                    description,
-                    entry_amount,
-                    exit_amount,
-                    currency,
-                    reference,
-                    recorded_by,
-                    notes
-                )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
             (
-                period_id,
-                transaction_day.isoformat(),
-                transaction_type,
-                description.strip(),
-                entries,
-                expenses,
+                period_name.strip(),
+                start.isoformat(),
+                end.isoformat(),
                 DEFAULT_CURRENCY,
-                reference,
-                recorded_by,
-                notes,
             ),
         )
 
@@ -263,31 +184,59 @@ def ajouter_transaction(
 
 
 # ============================================================
-# 5. RETRIEVE FINANCIAL PERIODS
+# 4. RETRIEVE ONE FINANCIAL PERIOD
 # ============================================================
 
 def get_period(period_id: int) -> dict | None:
-    """Return one financial period as a dictionary, or None."""
+    """
+    Retrieve one financial period by ID.
+
+    Returns:
+        dict: Financial period information.
+        None: If the period does not exist.
+    """
+
+    _validate_period_id(period_id)
+
     conn = get_connection()
+
     try:
+
         row = conn.execute(
-            "SELECT * FROM financial_periods WHERE id = ?",
+            """
+            SELECT *
+            FROM financial_periods
+            WHERE id = ?
+            """,
             (period_id,),
         ).fetchone()
+
         return _row_to_dict(row)
+
     finally:
         conn.close()
 
 
+# ============================================================
+# 5. RETRIEVE THE CURRENT OPEN PERIOD
+# ============================================================
+
 def get_open_period() -> dict | None:
     """
-    Return the currently open period, or None.
+    Retrieve the earliest-starting OPEN financial period.
 
-    The schema permits multiple non-overlapping OPEN periods,
-    so this function returns the earliest-starting open period.
+    Returns:
+        dict: Open financial period.
+        None: If no open period exists.
+
+    The database schema permits multiple non-overlapping
+    OPEN periods.
     """
+
     conn = get_connection()
+
     try:
+
         row = conn.execute(
             """
             SELECT *
@@ -297,19 +246,44 @@ def get_open_period() -> dict | None:
             LIMIT 1
             """
         ).fetchone()
+
         return _row_to_dict(row)
+
     finally:
         conn.close()
 
 
-def lister_periodes(status: str | None = None) -> list[dict]:
-    """Return periods ordered from newest to oldest."""
+# ============================================================
+# 6. LIST FINANCIAL PERIODS
+# ============================================================
+
+def lister_periodes(
+    status: str | None = None,
+) -> list[dict]:
+    """
+    Retrieve financial periods ordered from newest to oldest.
+
+    Parameters:
+        status:
+            OPEN   -> Open periods only.
+            CLOSED -> Closed periods only.
+            None   -> All periods.
+
+    Returns:
+        list[dict]: Financial periods.
+    """
+
     if status is not None and status not in {"OPEN", "CLOSED"}:
-        raise ValueError("status doit être OPEN, CLOSED ou None.")
+        raise ValueError(
+            "status doit être OPEN, CLOSED ou None."
+        )
 
     conn = get_connection()
+
     try:
+
         if status is None:
+
             rows = conn.execute(
                 """
                 SELECT *
@@ -317,7 +291,9 @@ def lister_periodes(status: str | None = None) -> list[dict]:
                 ORDER BY start_date DESC, id DESC
                 """
             ).fetchall()
+
         else:
+
             rows = conn.execute(
                 """
                 SELECT *
@@ -329,14 +305,36 @@ def lister_periodes(status: str | None = None) -> list[dict]:
             ).fetchall()
 
         return [dict(row) for row in rows]
+
     finally:
         conn.close()
 
 
+# ============================================================
+# 7. RETRIEVE FINANCIAL PERIOD SUMMARY
+# ============================================================
+
 def get_period_summary(period_id: int) -> dict | None:
-    """Return the database summary view for one period."""
+    """
+    Retrieve the financial summary of one period.
+
+    Uses:
+        v_financial_period_summary
+
+    The database view provides the stored period totals
+    and summary information.
+
+    Returns:
+        dict: Period summary.
+        None: If the period does not exist.
+    """
+
+    _validate_period_id(period_id)
+
     conn = get_connection()
+
     try:
+
         row = conn.execute(
             """
             SELECT *
@@ -345,13 +343,15 @@ def get_period_summary(period_id: int) -> dict | None:
             """,
             (period_id,),
         ).fetchone()
+
         return _row_to_dict(row)
+
     finally:
         conn.close()
 
 
 # ============================================================
-# 6. EXACT INTEGER ALLOCATION CALCULATION
+# 8. EXACT INTEGER ALLOCATION CALCULATION
 # ============================================================
 
 def _calculer_allocations_exactes(
@@ -361,22 +361,39 @@ def _calculer_allocations_exactes(
     """
     Allocate a positive integer CDF balance using basis points.
 
-    Uses the largest-remainder method:
-        1. Calculate each exact numerator: balance * basis points.
+    Uses the largest-remainder method.
+
+    Steps:
+        1. Calculate each exact numerator:
+               balance * percentage_basis_points
+
         2. Assign the integer floor of each share.
+
         3. Distribute remaining francs to the largest remainders.
+
         4. Break ties deterministically by category ID.
 
     Guarantees:
         - No fractional CDF francs.
-        - No amount is lost or created.
-        - Sum of allocations equals the exact balance.
+        - No amount is lost.
+        - No amount is created.
+        - Total allocations equal the exact balance.
     """
+
+    if isinstance(balance, bool) or not isinstance(balance, int):
+        raise ValueError(
+            "Le solde doit être un nombre entier de francs CDF."
+        )
+
     if balance <= 0:
-        raise ValueError("Le solde à ventiler doit être strictement positif.")
+        raise ValueError(
+            "Le solde à ventiler doit être strictement positif."
+        )
 
     if len(categories) != EXPECTED_ALLOCATION_COUNT:
-        raise ValueError("Il faut exactement huit catégories actives.")
+        raise ValueError(
+            "Il faut exactement huit catégories actives."
+        )
 
     total_basis_points = sum(
         int(category["percentage_basis_points"])
@@ -385,30 +402,44 @@ def _calculer_allocations_exactes(
 
     if total_basis_points != EXPECTED_TOTAL_BASIS_POINTS:
         raise ValueError(
-            "La configuration officielle des allocations doit totaliser 100%."
+            "La configuration officielle des allocations "
+            "doit totaliser 100%."
         )
 
     results = []
+
     allocated_total = 0
 
     for category in categories:
-        numerator = balance * int(category["percentage_basis_points"])
-        amount, remainder = divmod(numerator, EXPECTED_TOTAL_BASIS_POINTS)
+
+        numerator = (
+            balance
+            * int(category["percentage_basis_points"])
+        )
+
+        amount, remainder = divmod(
+            numerator,
+            EXPECTED_TOTAL_BASIS_POINTS,
+        )
 
         results.append(
             {
                 "category_id": category["id"],
                 "name": category["name"],
-                "percentage_basis_points": category["percentage_basis_points"],
+                "percentage_basis_points": (
+                    category["percentage_basis_points"]
+                ),
                 "allocation_amount": amount,
                 "remainder": remainder,
             }
         )
+
         allocated_total += amount
 
     remaining = balance - allocated_total
 
-    # Largest fractional remainders receive the remaining whole francs.
+    # Largest fractional remainders receive the remaining francs.
+
     ranking = sorted(
         range(len(results)),
         key=lambda index: (
@@ -418,38 +449,66 @@ def _calculer_allocations_exactes(
     )
 
     for index in ranking[:remaining]:
+
         results[index]["allocation_amount"] += 1
 
-    if sum(item["allocation_amount"] for item in results) != balance:
-        raise ArithmeticError("Erreur interne : les allocations ne totalisent pas le solde.")
+    # Final integrity check.
+
+    calculated_total = sum(
+        item["allocation_amount"]
+        for item in results
+    )
+
+    if calculated_total != balance:
+        raise ArithmeticError(
+            "Erreur interne : les allocations "
+            "ne totalisent pas le solde."
+        )
 
     return results
 
 
 # ============================================================
-# 7. CLOSE A FINANCIAL PERIOD
+# 9. CLOSE A FINANCIAL PERIOD
 # ============================================================
 
 def fermer_periode(period_id: int) -> dict:
     """
-    Close an OPEN period using cumulative allocation (Option B).
+    Close an OPEN financial period using cumulative allocation.
 
-    All operations run in one database transaction:
-        1. Read the OPEN period and totals.
-        2. Calculate Solde à Ventiler = entries - expenses.
-        3. Read the eight official active categories.
-        4. Calculate exact whole-franc allocations.
-        5. Insert eight allocation records.
-        6. Change status to CLOSED and set closed_at.
-        7. Let schema triggers validate the closing.
+    Option B: Cumulative Allocation.
+
+    Process:
+
+        1. Retrieve the OPEN financial period.
+        2. Read its cumulative entries and expenses.
+        3. Calculate Solde à Ventiler.
+        4. Reconcile stored totals with actual transactions.
+        5. Retrieve the eight official active categories.
+        6. Calculate exact whole-franc allocations.
+        7. Insert the eight allocation records.
+        8. Change the period status to CLOSED.
+        9. Set closed_at.
+       10. Let database triggers validate the closing.
+
+    All operations run inside one database transaction.
 
     If any operation fails, every change is rolled back.
+
     A closed period cannot be reopened.
+
+    Returns:
+        dict: The closed financial period.
     """
-    if isinstance(period_id, bool) or not isinstance(period_id, int) or period_id <= 0:
-        raise ValueError("period_id doit être un identifiant entier positif.")
+
+    _validate_period_id(period_id)
 
     with transaction() as conn:
+
+        # ----------------------------------------------------
+        # 1. Retrieve financial period
+        # ----------------------------------------------------
+
         period = conn.execute(
             """
             SELECT *
@@ -460,58 +519,111 @@ def fermer_periode(period_id: int) -> dict:
         ).fetchone()
 
         if period is None:
-            raise ValueError(f"Période {period_id} introuvable.")
+            raise ValueError(
+                f"Période {period_id} introuvable."
+            )
 
         if period["status"] != "OPEN":
             raise ValueError(
-                f"La période {period_id} est déjà {period['status']}."
+                f"La période {period_id} "
+                f"est déjà {period['status']}."
             )
 
         if period["currency"] != DEFAULT_CURRENCY:
-            raise ValueError("La clôture actuelle est limitée aux périodes CDF.")
+            raise ValueError(
+                "La clôture actuelle est limitée aux périodes CDF."
+            )
+
+        # ----------------------------------------------------
+        # 2. Retrieve cumulative totals
+        # ----------------------------------------------------
 
         total_entries = int(period["total_entries"])
         total_expenses = int(period["total_expenses"])
+
+        # ----------------------------------------------------
+        # 3. Calculate Solde à Ventiler
+        # ----------------------------------------------------
+
         balance = total_entries - total_expenses
 
         if balance <= 0:
             raise ValueError(
-                "Impossible de clôturer : le Solde à Ventiler doit être positif. "
+                "Impossible de clôturer : "
+                "le Solde à Ventiler doit être positif. "
                 f"Solde actuel : {balance} CDF."
             )
 
-        # Reconcile stored period totals with the actual transactions.
+        # ----------------------------------------------------
+        # 4. Reconcile totals with actual transactions
+        # ----------------------------------------------------
+
         actual_totals = conn.execute(
             """
             SELECT
-                COALESCE(SUM(entry_amount), 0) AS total_entries,
-                COALESCE(SUM(exit_amount), 0) AS total_expenses
+                COALESCE(SUM(entry_amount), 0)
+                    AS total_entries,
+
+                COALESCE(SUM(exit_amount), 0)
+                    AS total_expenses
+
             FROM transactions
             WHERE period_id = ?
             """,
             (period_id,),
         ).fetchone()
 
+        actual_entries = int(
+            actual_totals["total_entries"]
+        )
+
+        actual_expenses = int(
+            actual_totals["total_expenses"]
+        )
+
         if (
-            int(actual_totals["total_entries"]) != total_entries
-            or int(actual_totals["total_expenses"]) != total_expenses
+            actual_entries != total_entries
+            or actual_expenses != total_expenses
         ):
             raise ValueError(
-                "Les totaux de la période ne correspondent pas aux transactions."
+                "Les totaux de la période "
+                "ne correspondent pas aux transactions."
             )
+
+        # ----------------------------------------------------
+        # 5. Retrieve official allocation categories
+        # ----------------------------------------------------
 
         categories = conn.execute(
             """
-            SELECT id, name, percentage_basis_points
+            SELECT
+                id,
+                name,
+                percentage_basis_points
+
             FROM allocation_categories
+
             WHERE is_active = 1
+
             ORDER BY id ASC
             """
         ).fetchall()
 
-        allocations = _calculer_allocations_exactes(balance, categories)
+        # ----------------------------------------------------
+        # 6. Calculate exact allocations
+        # ----------------------------------------------------
+
+        allocations = _calculer_allocations_exactes(
+            balance,
+            categories,
+        )
+
+        # ----------------------------------------------------
+        # 7. Insert eight allocation records
+        # ----------------------------------------------------
 
         for allocation in allocations:
+
             conn.execute(
                 """
                 INSERT INTO allocations
@@ -521,6 +633,7 @@ def fermer_periode(period_id: int) -> dict:
                         percentage_basis_points,
                         allocation_amount
                     )
+
                 VALUES (?, ?, ?, ?)
                 """,
                 (
@@ -531,39 +644,72 @@ def fermer_periode(period_id: int) -> dict:
                 ),
             )
 
-        closed_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        # ----------------------------------------------------
+        # 8. Close financial period
+        # ----------------------------------------------------
+
+        closed_at = (
+            datetime.now()
+            .astimezone()
+            .isoformat(timespec="seconds")
+        )
 
         cursor = conn.execute(
             """
             UPDATE financial_periods
-            SET status = 'CLOSED',
+
+            SET
+                status = 'CLOSED',
                 closed_at = ?
-            WHERE id = ?
-              AND status = 'OPEN'
+
+            WHERE
+                id = ?
+                AND status = 'OPEN'
             """,
-            (closed_at, period_id),
+            (
+                closed_at,
+                period_id,
+            ),
         )
 
         if cursor.rowcount != 1:
-            raise RuntimeError("La période n'a pas pu être clôturée.")
+            raise RuntimeError(
+                "La période n'a pas pu être clôturée."
+            )
 
-    # Fetch the committed record using a fresh connection.
+    # --------------------------------------------------------
+    # 9. Retrieve committed financial period
+    # --------------------------------------------------------
+
     closed_period = get_period(period_id)
 
     if closed_period is None:
-        raise RuntimeError("La période clôturée est introuvable après validation.")
+        raise RuntimeError(
+            "La période clôturée est introuvable "
+            "après validation."
+        )
 
     return closed_period
 
 
 # ============================================================
-# 8. RETRIEVE ALLOCATIONS FOR A PERIOD
+# 10. RETRIEVE ALLOCATIONS FOR A PERIOD
 # ============================================================
 
 def get_allocations(period_id: int) -> list[dict]:
-    """Return the eight allocation records for a period."""
+    """
+    Retrieve allocation records for one financial period.
+
+    Returns:
+        list[dict]: Allocation records ordered by category ID.
+    """
+
+    _validate_period_id(period_id)
+
     conn = get_connection()
+
     try:
+
         rows = conn.execute(
             """
             SELECT
@@ -574,16 +720,21 @@ def get_allocations(period_id: int) -> list[dict]:
                 a.percentage_basis_points,
                 a.allocation_amount,
                 a.created_at
+
             FROM allocations a
+
             INNER JOIN allocation_categories c
                 ON c.id = a.category_id
+
             WHERE a.period_id = ?
+
             ORDER BY c.id ASC
             """,
             (period_id,),
         ).fetchall()
 
         return [dict(row) for row in rows]
+
     finally:
         conn.close()
 

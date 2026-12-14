@@ -1,206 +1,669 @@
 """
+============================================================
 MALEKESA AGENT
-Module: Transactions et répartition financière
-Gestion financière du Moulin à Riz - Malekesa, Congo
-Option B: Répartition par Période Financière
+============================================================
+
+Module:
+    Financial Transaction Management
+
+File:
+    app/caisse/transactions.py
+
+Description:
+    Registration, validation, retrieval and calculation
+    of financial transactions for the rice mill.
+
+Accounting Rules:
+    - Current currency: CDF only.
+    - CDF amounts are whole francs (INTEGER).
+    - One transaction belongs to one financial period.
+    - One period contains cumulative transactions.
+    - ENTREE = Income.
+    - SORTIE = Expense.
+    - MIXTE = Income and expense.
+    - Balance = Total Entries - Total Expenses.
+
+Database:
+    SQLite
+
+============================================================
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+import sqlite3
 
-# ==================================================
-# 1. CONFIGURATION DES HUIT ALLOCATIONS
-# ==================================================
+from datetime import date
+from typing import Any
 
-ALLOCATIONS = {
-    "Personnel": Decimal("20"),
-    "Carburant et Lubrifiant": Decimal("27"),
-    "Entretien et Réparation": Decimal("5"),
-    "Pièces de Rechange": Decimal("8"),
-    "Gestion et Administration": Decimal("10"),
-    "Contributions et Taxes": Decimal("5"),
-    "Amortissement": Decimal("15"),
-    "Rétribution du Capital": Decimal("10"),
+from app.database.connection import get_connection, transaction
+
+
+# ============================================================
+# 1. CONFIGURATION
+# ============================================================
+
+DEFAULT_CURRENCY = "CDF"
+
+VALID_TRANSACTION_TYPES = {
+    "ENTREE",
+    "SORTIE",
+    "MIXTE",
 }
 
-TOTAL_POURCENTAGE = sum(
-    ALLOCATIONS.values(),
-    Decimal("0")
-)
 
-CENTIME = Decimal("0.01")
+# ============================================================
+# 2. VALIDATION HELPERS
+# ============================================================
 
-# ==================================================
-# 2. VALIDATION DES ALLOCATIONS
-# ==================================================
-
-def validate_allocation_percentages(allocations):
+def _validate_period_id(period_id: int) -> int:
     """
-    Vérifie que les huit allocations totalisent exactement 100%.
+    Validate a financial period identifier.
     """
 
-    if len(allocations) != 8:
+    if (
+        isinstance(period_id, bool)
+        or not isinstance(period_id, int)
+        or period_id <= 0
+    ):
         raise ValueError(
-            "Erreur : exactement huit catégories "
-            "d'allocation sont requises."
+            "period_id doit être un identifiant entier positif."
         )
 
-    total_pourcentage = sum(
-        allocations.values(),
-        Decimal("0")
+    return period_id
+
+
+def _validate_transaction_id(transaction_id: int) -> int:
+    """
+    Validate a transaction identifier.
+    """
+
+    if (
+        isinstance(transaction_id, bool)
+        or not isinstance(transaction_id, int)
+        or transaction_id <= 0
+    ):
+        raise ValueError(
+            "transaction_id doit être un entier positif."
+        )
+
+    return transaction_id
+
+
+def _validate_amount(amount: int, field_name: str) -> int:
+    """
+    Validate a financial amount.
+
+    Only non-negative integers are accepted.
+
+    Booleans, floats and strings are rejected.
+    """
+
+    if isinstance(amount, bool) or not isinstance(amount, int):
+        raise ValueError(
+            f"{field_name} doit être un nombre entier CDF."
+        )
+
+    if amount < 0:
+        raise ValueError(
+            f"{field_name} ne peut pas être négatif."
+        )
+
+    return amount
+
+
+def _validate_iso_date(value: str) -> date:
+    """
+    Validate a date using strict YYYY-MM-DD format.
+    """
+
+    if not isinstance(value, str):
+        raise ValueError(
+            "La date doit respecter le format YYYY-MM-DD."
+        )
+
+    try:
+        parsed_date = date.fromisoformat(value)
+
+    except ValueError as exc:
+        raise ValueError(
+            f"Date invalide : {value!r}. "
+            "Format attendu : YYYY-MM-DD."
+        ) from exc
+
+    if parsed_date.isoformat() != value:
+        raise ValueError(
+            "La date doit respecter exactement "
+            "le format YYYY-MM-DD."
+        )
+
+    return parsed_date
+
+
+def _validate_transaction_type(transaction_type: str) -> str:
+    """
+    Validate transaction type.
+    """
+
+    if (
+        not isinstance(transaction_type, str)
+        or transaction_type not in VALID_TRANSACTION_TYPES
+    ):
+        raise ValueError(
+            "Type de transaction invalide. "
+            "Valeurs autorisées : ENTREE, SORTIE, MIXTE."
+        )
+
+    return transaction_type
+
+
+def _row_to_dict(row: Any) -> dict | None:
+    """
+    Convert SQLite row into a Python dictionary.
+    """
+
+    return dict(row) if row is not None else None
+
+
+# ============================================================
+# 3. REGISTER A FINANCIAL TRANSACTION
+# ============================================================
+
+def ajouter_transaction(
+    period_id: int,
+    transaction_date: str,
+    transaction_type: str,
+    description: str,
+    entry_amount: int = 0,
+    exit_amount: int = 0,
+    currency: str = DEFAULT_CURRENCY,
+    reference: str | None = None,
+    recorded_by: str | None = None,
+    notes: str | None = None,
+) -> int:
+    """
+    Register a financial transaction.
+
+    Supported transaction types:
+
+        ENTREE:
+            entry_amount > 0
+            exit_amount = 0
+
+        SORTIE:
+            entry_amount = 0
+            exit_amount > 0
+
+        MIXTE:
+            entry_amount > 0
+            exit_amount > 0
+
+    Returns:
+        int: Newly created transaction ID.
+
+    Raises:
+        ValueError: Invalid financial information.
+    """
+
+    # --------------------------------------------------------
+    # 1. Validate period ID
+    # --------------------------------------------------------
+
+    period_id = _validate_period_id(period_id)
+
+    # --------------------------------------------------------
+    # 2. Validate transaction date
+    # --------------------------------------------------------
+
+    parsed_date = _validate_iso_date(transaction_date)
+
+    # --------------------------------------------------------
+    # 3. Validate transaction type
+    # --------------------------------------------------------
+
+    transaction_type = _validate_transaction_type(
+        transaction_type
     )
 
-    if total_pourcentage != Decimal("100"):
+    # --------------------------------------------------------
+    # 4. Validate description
+    # --------------------------------------------------------
+
+    if (
+        not isinstance(description, str)
+        or not description.strip()
+    ):
         raise ValueError(
-            f"Erreur : les allocations ne totalisent pas 100 %. "
-            f"Total actuel : {total_pourcentage} %."
+            "La description de la transaction est obligatoire."
         )
 
-    return True
+    description = description.strip()
 
-# ==================================================
-# 3. CALCUL FINANCIER - OPTION B: PAR PÉRIODE
-# ==================================================
+    # --------------------------------------------------------
+    # 5. Validate financial amounts
+    # --------------------------------------------------------
 
-def calculer_repartition(entree, sortie, financial_period_id=None):
-    """
-    Calcule la répartition pour une PÉRIODE entière.
-    
-    entree: total des entrées de la période
-    sortie: total des sorties de la période
-    financial_period_id: id de la période dans financial_periods
-                         -> correspond à period_id en SQL
-    """
-
-    # Validation préalable de la configuration financière
-    validate_allocation_percentages(ALLOCATIONS)
-
-    if financial_period_id is None:
-        raise ValueError(
-            "Erreur : financial_period_id est requis. "
-            "La répartition se fait par période, pas par transaction."
-        )
-
-    entree = Decimal(str(entree))
-    sortie = Decimal(str(sortie))
-
-    if not entree.is_finite() or not sortie.is_finite():
-        raise ValueError(
-            "Les montants doivent être des nombres finis."
-        )
-
-    if entree < 0 or sortie < 0:
-        raise ValueError(
-            "Les montants doivent être positifs ou nuls."
-        )
-
-    solde = entree - sortie
-
-    resultat = {
-        "financial_period_id": financial_period_id,
-        "entree": entree,
-        "sortie": sortie,
-        "solde_a_ventiler": solde,
-        "statut": None,
-        "allocations": {},
-    }
-
-    # CAS 1 : PERTE
-    if solde < 0:
-        resultat["statut"] = "PERTE"
-        return resultat
-
-    # CAS 2 : ÉQUILIBRE
-    if solde == 0:
-        resultat["statut"] = "EQUILIBRE"
-        return resultat
-
-    # CAS 3 : BÉNÉFICE
-    resultat["statut"] = "BENEFICE"
-
-    noms = list(ALLOCATIONS.keys())
-
-    montant_attribue = Decimal("0")
-
-    for nom in noms[:-1]:
-        pourcentage = ALLOCATIONS[nom]
-
-        montant = (
-            solde * pourcentage / Decimal("100")
-        ).quantize(
-            CENTIME,
-            rounding=ROUND_HALF_UP
-        )
-
-        resultat["allocations"][nom] = montant
-        montant_attribue += montant
-
-    # Le dernier montant absorbe les écarts d'arrondi.
-    # Cela garantit que le total réparti égale le solde.
-    dernier_nom = noms[-1]
-
-    resultat["allocations"][dernier_nom] = (
-        solde - montant_attribue
+    entry_amount = _validate_amount(
+        entry_amount,
+        "entry_amount",
     )
 
-    return resultat
-
-# ==================================================
-# 4. AFFICHAGE DU RAPPORT FINANCIER
-# ==================================================
-
-def afficher_repartition(resultat):
-
-    print("\n======================================")
-    print("       MALEKESA AGENT")
-    print("       RAPPORT FINANCIER")
-    print("======================================")
-
-    print(f"Période ID : {resultat['financial_period_id']}")
-    print(f"Entrée : {resultat['entree']:,.2f}")
-    print(f"Sortie : {resultat['sortie']:,.2f}")
-
-    print("--------------------------------------")
-
-    print(
-        f"Solde à Ventiler : "
-        f"{resultat['solde_a_ventiler']:,.2f}"
+    exit_amount = _validate_amount(
+        exit_amount,
+        "exit_amount",
     )
 
-    print(f"Statut : {resultat['statut']}")
+    # --------------------------------------------------------
+    # 6. Validate transaction consistency
+    # --------------------------------------------------------
 
-    print("--------------------------------------")
+    if transaction_type == "ENTREE":
 
-    if resultat["statut"] == "PERTE":
+        if entry_amount <= 0 or exit_amount != 0:
+            raise ValueError(
+                "Une transaction ENTREE doit avoir "
+                "une entrée positive et une sortie égale à zéro."
+            )
 
-        print("ALERTE : PERTE FINANCIÈRE !")
-        print("Aucune répartition positive effectuée.")
+    elif transaction_type == "SORTIE":
 
-    elif resultat["statut"] == "EQUILIBRE":
+        if exit_amount <= 0 or entry_amount != 0:
+            raise ValueError(
+                "Une transaction SORTIE doit avoir "
+                "une sortie positive et une entrée égale à zéro."
+            )
 
-        print("Aucune somme disponible à répartir.")
+    elif transaction_type == "MIXTE":
+
+        if entry_amount <= 0 or exit_amount <= 0:
+            raise ValueError(
+                "Une transaction MIXTE doit avoir "
+                "une entrée et une sortie positives."
+            )
+
+    # --------------------------------------------------------
+    # 7. Validate currency
+    # --------------------------------------------------------
+
+    if currency != DEFAULT_CURRENCY:
+        raise ValueError(
+            "La devise actuellement autorisée "
+            "dans Malekesa Agent est CDF."
+        )
+
+    # --------------------------------------------------------
+    # 8. Validate optional fields
+    # --------------------------------------------------------
+
+    if reference is not None:
+        if not isinstance(reference, str) or not reference.strip():
+            raise ValueError(
+                "La référence doit être une chaîne non vide."
+            )
+
+        reference = reference.strip()
+
+    if recorded_by is not None:
+        if not isinstance(recorded_by, str) or not recorded_by.strip():
+            raise ValueError(
+                "recorded_by doit être une chaîne non vide."
+            )
+
+        recorded_by = recorded_by.strip()
+
+    if notes is not None and not isinstance(notes, str):
+        raise ValueError(
+            "notes doit être une chaîne de caractères."
+        )
+
+    # --------------------------------------------------------
+    # 9. Database operation
+    # --------------------------------------------------------
+
+    try:
+
+        with transaction() as conn:
+
+            # Verify that the financial period exists.
+
+            period = conn.execute(
+                """
+                SELECT
+                    id,
+                    start_date,
+                    end_date,
+                    status,
+                    currency
+
+                FROM financial_periods
+
+                WHERE id = ?
+                """,
+                (period_id,),
+            ).fetchone()
+
+            if period is None:
+                raise ValueError(
+                    f"La période financière {period_id} "
+                    "n'existe pas."
+                )
+
+            # Verify that the period is OPEN.
+
+            if period["status"] != "OPEN":
+                raise ValueError(
+                    "Impossible d'ajouter une transaction "
+                    "dans une période clôturée."
+                )
+
+            # Verify that the transaction date belongs
+            # to the selected financial period.
+
+            if not (
+                period["start_date"]
+                <= parsed_date.isoformat()
+                <= period["end_date"]
+            ):
+                raise ValueError(
+                    "La date de transaction est "
+                    "en dehors de la période financière."
+                )
+
+            # Verify period currency.
+
+            if period["currency"] != DEFAULT_CURRENCY:
+                raise ValueError(
+                    "La période doit utiliser la devise CDF."
+                )
+
+            # Insert transaction.
+
+            cursor = conn.execute(
+                """
+                INSERT INTO transactions
+                (
+                    period_id,
+                    transaction_date,
+                    transaction_type,
+                    description,
+                    entry_amount,
+                    exit_amount,
+                    currency,
+                    reference,
+                    recorded_by,
+                    notes
+                )
+
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    period_id,
+                    parsed_date.isoformat(),
+                    transaction_type,
+                    description,
+                    entry_amount,
+                    exit_amount,
+                    DEFAULT_CURRENCY,
+                    reference,
+                    recorded_by,
+                    notes,
+                ),
+            )
+
+            transaction_id = cursor.lastrowid
+
+            return transaction_id
+
+    except sqlite3.IntegrityError as exc:
+
+        raise ValueError(
+            f"Impossible d'enregistrer la transaction : {exc}"
+        ) from exc
+
+
+# ============================================================
+# 4. RETRIEVE TRANSACTION BY ID
+# ============================================================
+
+def get_transaction(transaction_id: int) -> dict | None:
+    """
+    Retrieve one transaction by its ID.
+
+    Returns:
+        dict: Transaction information.
+        None: Transaction does not exist.
+    """
+
+    transaction_id = _validate_transaction_id(
+        transaction_id
+    )
+
+    conn = get_connection()
+
+    try:
+
+        row = conn.execute(
+            """
+            SELECT *
+            FROM transactions
+            WHERE id = ?
+            """,
+            (transaction_id,),
+        ).fetchone()
+
+        return _row_to_dict(row)
+
+    finally:
+        conn.close()
+
+
+# ============================================================
+# 5. LIST TRANSACTIONS BY FINANCIAL PERIOD
+# ============================================================
+
+def lister_transactions(period_id: int) -> list[dict]:
+    """
+    Retrieve all transactions belonging to a period.
+
+    Transactions are ordered chronologically.
+
+    Returns:
+        list[dict]: Transactions.
+    """
+
+    period_id = _validate_period_id(period_id)
+
+    conn = get_connection()
+
+    try:
+
+        # Verify period existence.
+
+        period = conn.execute(
+            """
+            SELECT id
+            FROM financial_periods
+            WHERE id = ?
+            """,
+            (period_id,),
+        ).fetchone()
+
+        if period is None:
+            raise ValueError(
+                f"La période financière {period_id} "
+                "n'existe pas."
+            )
+
+        rows = conn.execute(
+            """
+            SELECT *
+            FROM transactions
+
+            WHERE period_id = ?
+
+            ORDER BY
+                transaction_date ASC,
+                id ASC
+            """,
+            (period_id,),
+        ).fetchall()
+
+        return [
+            dict(row)
+            for row in rows
+        ]
+
+    finally:
+        conn.close()
+
+
+# ============================================================
+# 6. CALCULATE FINANCIAL PERIOD TOTALS
+# ============================================================
+
+def get_period_totals(period_id: int) -> dict | None:
+    """
+    Calculate cumulative financial totals for one period.
+
+    Financial calculations:
+
+        Total Entries = SUM(entry_amount)
+
+        Total Expenses = SUM(exit_amount)
+
+        Balance = Entries - Expenses
+
+    Returns:
+        dict:
+            total_entries
+            total_expenses
+            balance_amount
+
+        None:
+            Period does not exist.
+    """
+
+    period_id = _validate_period_id(period_id)
+
+    conn = get_connection()
+
+    try:
+
+        period = conn.execute(
+            """
+            SELECT
+                total_entries,
+                total_expenses,
+                balance_amount
+
+            FROM financial_periods
+
+            WHERE id = ?
+            """,
+            (period_id,),
+        ).fetchone()
+
+        if period is None:
+            return None
+
+        return {
+            "total_entries": int(period["total_entries"]),
+            "total_expenses": int(period["total_expenses"]),
+            "balance_amount": int(period["balance_amount"]),
+        }
+
+    finally:
+        conn.close()
+
+
+# ============================================================
+# 7. CALCULATE SOLDE À VENTILER
+# ============================================================
+
+def calculer_solde_a_ventiler(period_id: int) -> int:
+    """
+    Calculate the cumulative balance available for allocation.
+
+    Formula:
+
+        Solde à Ventiler =
+        Total Entries - Total Expenses
+
+    A negative balance is permitted here.
+
+    Allocation closing is handled separately by periods.py.
+    """
+
+    period_id = _validate_period_id(period_id)
+
+    totals = get_period_totals(period_id)
+
+    if totals is None:
+        raise ValueError(
+            f"La période financière {period_id} "
+            "n'existe pas."
+        )
+
+    return (
+        totals["total_entries"]
+        - totals["total_expenses"]
+    )
+
+
+# ============================================================
+# 8. DETERMINE FINANCIAL RESULT
+# ============================================================
+
+def get_period_result(period_id: int) -> dict:
+    """
+    Determine the financial result of a period.
+
+    Results:
+
+        BENEFICE:
+            Balance > 0
+
+        EQUILIBRE:
+            Balance = 0
+
+        PERTE:
+            Balance < 0
+
+    Returns:
+        dict:
+            total_entries
+            total_expenses
+            balance_amount
+            financial_result
+    """
+
+    period_id = _validate_period_id(period_id)
+
+    totals = get_period_totals(period_id)
+
+    if totals is None:
+        raise ValueError(
+            f"La période financière {period_id} "
+            "n'existe pas."
+        )
+
+    balance = totals["balance_amount"]
+
+    if balance > 0:
+        financial_result = "BENEFICE"
+
+    elif balance == 0:
+        financial_result = "EQUILIBRE"
 
     else:
+        financial_result = "PERTE"
 
-        print("\nDÉTAIL DES HUIT ALLOCATIONS :\n")
+    return {
+        "total_entries": totals["total_entries"],
+        "total_expenses": totals["total_expenses"],
+        "balance_amount": balance,
+        "financial_result": financial_result,
+    }
 
-        for nom, montant in resultat["allocations"].items():
 
-            print(f"{nom}: {montant:,.2f}")
-
-        print("--------------------------------------")
-
-        total_reparti = sum(
-            resultat["allocations"].values(),
-            Decimal("0")
-        )
-
-        print(
-            "TOTAL RÉPARTI : "
-            f"{total_reparti:,.2f}"
-        )
-
-    print("======================================")
-
-# ==================================================
-# 5. MODULE READY
-# ==================================================
+# ============================================================
+# END OF MALEKESA AGENT TRANSACTION MANAGEMENT
+# ============================================================
