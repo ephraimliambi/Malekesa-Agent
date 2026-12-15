@@ -1,0 +1,18 @@
+[project]
+name = "malekesa-agent"
+version = "0.1.0"
+description = "Malekesa Agent - Financial + WhatsApp Agent"
+requires-python = ">=3.12"
+dependencies = [
+    "flask>=3.1.3",
+    "python-dotenv>=1.2.4",
+    "requests>=2.34.2",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
