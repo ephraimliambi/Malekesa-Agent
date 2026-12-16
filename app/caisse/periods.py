@@ -12,16 +12,16 @@ File:
 Accounting rules:
     - One period = one week (seven consecutive days).
     - One period = one closing.
-    - One period = eight official allocations.
+    - One period = configured official allocations.
     - Allocation base = total entries - total expenses.
-    - Current operating currency = CDF only.
-    - CDF amounts are stored as whole francs (INTEGER).
+    - Current operating currency = the configured currency only.
+    - Currency amounts are stored as whole minor units (INTEGER).
 
 Responsibilities:
     - Open weekly financial periods.
     - Retrieve financial periods.
     - Retrieve period history and summaries.
-    - Calculate and record the eight cumulative allocations.
+    - Calculate and record the configured cumulative allocations.
     - Close a financial period atomically.
 
 Transaction registration and retrieval are handled by:
@@ -36,6 +36,7 @@ All write operations use the transaction() context manager.
 from datetime import date, datetime
 from typing import Any
 
+from app.config.settings import DEFAULT_CURRENCY, EXPECTED_ALLOCATION_COUNT
 from app.database.connection import get_connection, transaction
 
 
@@ -43,9 +44,7 @@ from app.database.connection import get_connection, transaction
 # 1. CONFIGURATION
 # ============================================================
 
-DEFAULT_CURRENCY = "CDF"
 
-EXPECTED_ALLOCATION_COUNT = 8
 EXPECTED_TOTAL_BASIS_POINTS = 10_000
 
 
@@ -133,7 +132,7 @@ def ouvrir_periode(
         - Valid dates.
         - No overlapping periods.
 
-    The current application workflow accepts CDF only.
+    The current application workflow accepts the configured currency only.
 
     Returns:
         int: ID of the newly created financial period.
@@ -155,7 +154,7 @@ def ouvrir_periode(
     if currency != DEFAULT_CURRENCY:
         raise ValueError(
             "La devise actuellement autorisée "
-            "dans Malekesa Agent est CDF."
+            f"est {DEFAULT_CURRENCY}."
         )
 
     with transaction() as conn:
@@ -359,7 +358,7 @@ def _calculer_allocations_exactes(
     categories: list,
 ) -> list[dict]:
     """
-    Allocate a positive integer CDF balance using basis points.
+    Allocate a positive integer balance using basis points.
 
     Uses the largest-remainder method.
 
@@ -374,7 +373,7 @@ def _calculer_allocations_exactes(
         4. Break ties deterministically by category ID.
 
     Guarantees:
-        - No fractional CDF francs.
+        - No fractional units.
         - No amount is lost.
         - No amount is created.
         - Total allocations equal the exact balance.
@@ -382,7 +381,7 @@ def _calculer_allocations_exactes(
 
     if isinstance(balance, bool) or not isinstance(balance, int):
         raise ValueError(
-            "Le solde doit être un nombre entier de francs CDF."
+            f"Le solde doit être un nombre entier en {DEFAULT_CURRENCY}."
         )
 
     if balance <= 0:
@@ -392,7 +391,7 @@ def _calculer_allocations_exactes(
 
     if len(categories) != EXPECTED_ALLOCATION_COUNT:
         raise ValueError(
-            "Il faut exactement huit catégories actives."
+            f"Il faut exactement {EXPECTED_ALLOCATION_COUNT} catégories actives."
         )
 
     total_basis_points = sum(
@@ -484,9 +483,9 @@ def fermer_periode(period_id: int) -> dict:
         2. Read its cumulative entries and expenses.
         3. Calculate Solde à Ventiler.
         4. Reconcile stored totals with actual transactions.
-        5. Retrieve the eight official active categories.
+        5. Retrieve the configured official active categories.
         6. Calculate exact whole-franc allocations.
-        7. Insert the eight allocation records.
+        7. Insert the configured allocation records.
         8. Change the period status to CLOSED.
         9. Set closed_at.
        10. Let database triggers validate the closing.
@@ -531,7 +530,7 @@ def fermer_periode(period_id: int) -> dict:
 
         if period["currency"] != DEFAULT_CURRENCY:
             raise ValueError(
-                "La clôture actuelle est limitée aux périodes CDF."
+                f"La clôture actuelle est limitée aux périodes {DEFAULT_CURRENCY}."
             )
 
         # ----------------------------------------------------
@@ -551,7 +550,7 @@ def fermer_periode(period_id: int) -> dict:
             raise ValueError(
                 "Impossible de clôturer : "
                 "le Solde à Ventiler doit être positif. "
-                f"Solde actuel : {balance} CDF."
+                f"Solde actuel : {balance} {DEFAULT_CURRENCY}."
             )
 
         # ----------------------------------------------------
@@ -619,7 +618,7 @@ def fermer_periode(period_id: int) -> dict:
         )
 
         # ----------------------------------------------------
-        # 7. Insert eight allocation records
+        # 7. Insert configured allocation records
         # ----------------------------------------------------
 
         for allocation in allocations:

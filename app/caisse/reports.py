@@ -1,4 +1,5 @@
 # app/caisse/reports.py
+from app.config.settings import CONFIG, EXPECTED_ALLOCATION_COUNT
 from app.caisse import periods
 from app.caisse import transactions
 
@@ -17,12 +18,6 @@ def _financial_result(balance: int) -> str:
         return "DEFICIT"
     return "EQUILIBRE"
 
-def _allocation_status(status: str, balance: int, allocations: list) -> str:
-    total = sum(int(item["allocation_amount"]) for item in allocations)
-    if len(allocations) == 8 and total == balance:
-        return "COMPLETE"
-    return "INCOMPLETE"
-
 def get_rapport_financier(period_id: int) -> dict:
     period_id = _validate_period_id(period_id)
 
@@ -39,6 +34,7 @@ def get_rapport_financier(period_id: int) -> dict:
     balance = total_entries - total_expenses
 
     return {
+        "business_name": CONFIG["business_name"],
         "period_id": period_id,
         "period_name": period["period_name"],
         "start_date": period["start_date"],
@@ -78,7 +74,12 @@ def get_rapport_allocations(period_id: int) -> dict:
         int(item["allocation_amount"]) for item in allocations
     )
 
+    reconciled = (
+        len(allocations) == EXPECTED_ALLOCATION_COUNT and allocation_total == balance
+    )
+
     return {
+        "business_name": CONFIG["business_name"],
         "period_id": period_id,
         "period_name": period["period_name"],
         "status": period["status"],
@@ -88,12 +89,8 @@ def get_rapport_allocations(period_id: int) -> dict:
         "allocations": allocations,
         "allocation_count": len(allocations),
         "allocation_total": allocation_total,
-        "is_reconciled": (
-            len(allocations) == 8 and allocation_total == balance
-        ),
-        "allocation_status": _allocation_status(
-            period["status"], balance, allocations
-        ),
+        "is_reconciled": reconciled,
+        "allocation_status": "COMPLETE" if reconciled else "INCOMPLETE",
     }
 
 def get_historique_financier(status: str | None = None) -> list[dict]:
@@ -121,6 +118,7 @@ def get_historique_financier(status: str | None = None) -> list[dict]:
 
         history.append(
             {
+                "business_name": CONFIG["business_name"],
                 "period_id": period_id,
                 "period_name": period["period_name"],
                 "start_date": period["start_date"],
