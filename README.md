@@ -29,3 +29,15 @@ print(get_allocation_report(1))
 ```
 
 La répartition est enregistrée à la clôture. Les rapports conservent la devise de chaque période.
+
+## Envoyer le PDF hebdomadaire par WhatsApp
+
+Copiez `.env.example` dans `.env` et renseignez l’identifiant de l’application Meta,
+l’identifiant du numéro expéditeur et le numéro de test autorisé au format international
+(indicatif inclus, sans espaces). Laissez `WHATSAPP_TOKEN` vide pour simuler l’envoi
+et afficher le message sans contacter Meta.
+
+Lancez `uv run --frozen python whatsapp.py` pour utiliser `Rapport_Semaine_49.pdf`
+ou ajoutez le chemin du PDF en argument. Avec un jeton configuré, la commande
+téléverse le PDF puis envoie le document au numéro de test. Pour cet envoi sans
+modèle, le destinataire doit avoir écrit au numéro WhatsApp dans les dernières 24 heures.
