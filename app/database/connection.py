@@ -45,6 +45,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from app.config.settings import CONFIG, DEFAULT_CURRENCY, EXPECTED_ALLOCATION_COUNT
+
 
 # ============================================================
 # 1. DATABASE CONFIGURATION
@@ -164,11 +166,27 @@ def initialize_database() -> None:
 
         # executescript() runs the explicit transaction supplied
         # here. Foreign keys are already enabled by get_connection().
-        connection.executescript(
-            "BEGIN IMMEDIATE;\n"
-            + schema_sql
-            + "\nCOMMIT;"
+        # Only the validated currency code and integer count enter SQL.
+        schema_sql = schema_sql.format(
+            currency=DEFAULT_CURRENCY, category_count=EXPECTED_ALLOCATION_COUNT
         )
+        connection.executescript("BEGIN IMMEDIATE;\n" + schema_sql)
+        categories = CONFIG["categories"]
+        existing = connection.execute(
+            "SELECT name, percentage_basis_points FROM allocation_categories ORDER BY id"
+        ).fetchall()
+        if existing:
+            expected = [(c["name"], c["percentage_basis_points"]) for c in categories]
+            if [tuple(row) for row in existing] != expected:
+                raise ValueError("Category settings changed. Use a new database or migrate first.")
+        else:
+            connection.executemany(
+                "INSERT INTO allocation_categories (name, percentage_basis_points, description) "
+                "VALUES (?, ?, ?)",
+                [(c["name"], c["percentage_basis_points"], c.get("description", ""))
+                 for c in categories],
+            )
+        connection.commit()
 
     except Exception:
         if connection.in_transaction:

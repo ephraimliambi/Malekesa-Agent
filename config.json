@@ -1,0 +1,47 @@
+{
+  "business_name": "Malekesa",
+  "currency": "CDF",
+  "categories": [
+    {
+      "name": "Personnel",
+      "percentage_basis_points": 2000,
+      "description": "Allocation destinée au personnel du moulin."
+    },
+    {
+      "name": "Carburant et Lubrifiant",
+      "percentage_basis_points": 2700,
+      "description": "Carburant et lubrifiants pour les opérations."
+    },
+    {
+      "name": "Entretien et Réparation",
+      "percentage_basis_points": 500,
+      "description": "Entretien et réparation des équipements."
+    },
+    {
+      "name": "Pièces de Rechange",
+      "percentage_basis_points": 800,
+      "description": "Achat de pièces de rechange."
+    },
+    {
+      "name": "Gestion et Administration",
+      "percentage_basis_points": 1000,
+      "description": "Dépenses administratives et de gestion."
+    },
+    {
+      "name": "Contributions et Taxes",
+      "percentage_basis_points": 500,
+      "description": "Contributions et obligations fiscales."
+    },
+    {
+      "name": "Amortissement",
+      "percentage_basis_points": 1500,
+      "description": "Réserve destinée à l amortissement des équipements."
+    },
+    {
+      "name": "Rétribution du Capital",
+      "percentage_basis_points": 1000,
+      "description": "Rémunération du capital investi."
+    }
+  ],
+  "boss_phone": ""
+}

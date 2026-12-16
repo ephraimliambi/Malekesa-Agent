@@ -14,8 +14,8 @@ Description:
     of financial transactions for the rice mill.
 
 Accounting Rules:
-    - Current currency: CDF only.
-    - CDF amounts are whole francs (INTEGER).
+    - Current currency: the configured currency only.
+    - Currency amounts are whole minor units (INTEGER).
     - One transaction belongs to one financial period.
     - One period contains cumulative transactions.
     - ENTREE = Income.
@@ -34,6 +34,7 @@ import sqlite3
 from datetime import date
 from typing import Any
 
+from app.config.settings import DEFAULT_CURRENCY
 from app.database.connection import get_connection, transaction
 
 
@@ -41,7 +42,6 @@ from app.database.connection import get_connection, transaction
 # 1. CONFIGURATION
 # ============================================================
 
-DEFAULT_CURRENCY = "CDF"
 
 VALID_TRANSACTION_TYPES = {
     "ENTREE",
@@ -99,7 +99,7 @@ def _validate_amount(amount: int, field_name: str) -> int:
 
     if isinstance(amount, bool) or not isinstance(amount, int):
         raise ValueError(
-            f"{field_name} doit être un nombre entier CDF."
+            f"{field_name} doit être un nombre entier {DEFAULT_CURRENCY}."
         )
 
     if amount < 0:
@@ -286,7 +286,7 @@ def ajouter_transaction(
     if currency != DEFAULT_CURRENCY:
         raise ValueError(
             "La devise actuellement autorisée "
-            "dans Malekesa Agent est CDF."
+            f"est {DEFAULT_CURRENCY}."
         )
 
     # --------------------------------------------------------
@@ -371,7 +371,7 @@ def ajouter_transaction(
 
             if period["currency"] != DEFAULT_CURRENCY:
                 raise ValueError(
-                    "La période doit utiliser la devise CDF."
+                    f"La période doit utiliser la devise {DEFAULT_CURRENCY}."
                 )
 
             # Insert transaction.

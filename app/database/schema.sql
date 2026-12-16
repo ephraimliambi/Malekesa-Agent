@@ -23,7 +23,7 @@
 -- Financial Rules:
 --   - One period = One week.
 --   - One period = One financial closing.
---   - One period = Eight allocations.
+--   - One period = {category_count} allocations.
 --   - Allocation percentages = 100%.
 --   - Balance = Total Entries - Total Expenses.
 --   - Allocations calculated on Solde à Ventiler.
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS financial_periods (
 
     balance_amount INTEGER NOT NULL DEFAULT 0,
 
-    currency TEXT NOT NULL DEFAULT 'CDF'
+    currency TEXT NOT NULL DEFAULT '{currency}'
         CHECK (
             currency IN ('CDF', 'USD')
         ),
@@ -184,7 +184,7 @@ CREATE TABLE IF NOT EXISTS transactions (
             entry_amount - exit_amount
         ) STORED,
 
-    currency TEXT NOT NULL DEFAULT 'CDF'
+    currency TEXT NOT NULL DEFAULT '{currency}'
         CHECK (
             currency IN ('CDF', 'USD')
         ),
@@ -241,7 +241,7 @@ CREATE TABLE IF NOT EXISTS transactions (
 -- Allocations belong to financial periods,
 -- NOT individual transactions.
 --
--- One period = Eight allocations = 100%.
+-- One period = {category_count} allocations = 100%.
 --
 -- Allocation basis:
 -- Solde à Ventiler = Total Entries - Total Expenses.
@@ -306,67 +306,6 @@ ON financial_periods(status);
 
 CREATE INDEX IF NOT EXISTS idx_periods_dates
 ON financial_periods(start_date, end_date);
-
-
--- ============================================================
--- 6. OFFICIAL ALLOCATION CONFIGURATION
---
--- TOTAL = 100%
--- TOTAL BASIS POINTS = 10000
--- ============================================================
-
-INSERT OR IGNORE INTO allocation_categories
-    (name, percentage_basis_points, description)
-
-VALUES
-
-(
-    'Personnel',
-    2000,
-    'Allocation destinée au personnel du moulin.'
-),
-
-(
-    'Carburant et Lubrifiant',
-    2700,
-    'Carburant et lubrifiants pour les opérations.'
-),
-
-(
-    'Entretien et Réparation',
-    500,
-    'Entretien et réparation des équipements.'
-),
-
-(
-    'Pièces de Rechange',
-    800,
-    'Achat de pièces de rechange.'
-),
-
-(
-    'Gestion et Administration',
-    1000,
-    'Dépenses administratives et de gestion.'
-),
-
-(
-    'Contributions et Taxes',
-    500,
-    'Contributions et obligations fiscales.'
-),
-
-(
-    'Amortissement',
-    1500,
-    'Réserve destinée à l amortissement des équipements.'
-),
-
-(
-    'Rétribution du Capital',
-    1000,
-    'Rémunération du capital investi.'
-);
 
 
 -- ============================================================
@@ -917,7 +856,7 @@ END;
 -- 11. ALLOCATION VALIDATION
 --
 -- Requirements:
---   - Exactly eight active categories.
+--   - Exactly {category_count} active categories.
 --   - Percentages total 100%.
 --   - Category percentage matches official configuration.
 --   - Allocation belongs to an OPEN period.
@@ -961,11 +900,11 @@ BEGIN
 
             WHERE is_active = 1
 
-        ) != 8
+        ) != {category_count}
 
         THEN RAISE(
             ABORT,
-            'Exactly eight active allocation categories are required.'
+            'Exactly {category_count} active allocation categories are required.'
         )
 
     END;
@@ -1223,10 +1162,10 @@ END;
 -- Before closing a period, validate:
 --
 --   1. Financial balance is positive.
---   2. Eight allocations exist.
+--   2. {category_count} allocations exist.
 --   3. Allocation percentages total 100%.
 --   4. Allocation amounts equal financial balance.
---   5. All eight official categories are represented.
+--   5. All {category_count} official categories are represented.
 --   6. Allocation percentages match official configuration.
 --   7. Financial totals match actual transactions.
 --   8. Closing timestamp is provided.
@@ -1260,7 +1199,7 @@ BEGIN
 
 
     -- --------------------------------------------------------
-    -- 2. EIGHT ALLOCATIONS
+    -- 2. {category_count} ALLOCATIONS
     -- --------------------------------------------------------
 
     SELECT CASE
@@ -1273,11 +1212,11 @@ BEGIN
 
             WHERE period_id = NEW.id
 
-        ) != 8
+        ) != {category_count}
 
         THEN RAISE(
             ABORT,
-            'Exactly eight allocations are required.'
+            'Exactly {category_count} allocations are required.'
         )
 
     END;
@@ -1336,7 +1275,7 @@ BEGIN
 
 
     -- --------------------------------------------------------
-    -- 5. ALL EIGHT OFFICIAL CATEGORIES
+    -- 5. ALL {category_count} OFFICIAL CATEGORIES
     -- --------------------------------------------------------
 
     SELECT CASE
@@ -1358,11 +1297,11 @@ BEGIN
               AND a.percentage_basis_points =
                   c.percentage_basis_points
 
-        ) != 8
+        ) != {category_count}
 
         THEN RAISE(
             ABORT,
-            'All eight official allocation categories are required.'
+            'All {category_count} official allocation categories are required.'
         )
 
     END;
@@ -1382,11 +1321,11 @@ BEGIN
 
             WHERE is_active = 1
 
-        ) != 8
+        ) != {category_count}
 
         THEN RAISE(
             ABORT,
-            'Exactly eight active official categories are required.'
+            'Exactly {category_count} active official categories are required.'
         )
 
     END;
@@ -1499,7 +1438,7 @@ SELECT
 
     CASE
 
-        WHEN COUNT(*) = 8
+        WHEN COUNT(*) = {category_count}
 
          AND SUM(percentage_basis_points) = 10000
 
