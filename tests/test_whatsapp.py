@@ -5,19 +5,26 @@ import requests
 
 import whatsapp
 
-
 @pytest.fixture
 def post(monkeypatch, tmp_path):
     monkeypatch.setattr(whatsapp, "__file__", str(tmp_path / "whatsapp.py"))
-    for name in ("META_APP_ID", "WHATSAPP_PHONE_ID", "WHATSAPP_TEST_NUMBER", "WHATSAPP_TOKEN"):
+    # Clear both old + new names so tests start clean
+    for name in (
+        "META_APP_ID",
+        "WHATSAPP_PHONE_ID",
+        "WHATSAPP_PHONE_NUMBER_ID",
+        "WHATSAPP_TEST_NUMBER",
+        "WHATSAPP_TEST_PHONE_NUMBER",
+        "WHATSAPP_TOKEN",
+        "WHATSAPP_ACCESS_TOKEN",
+    ):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / ".env").write_text(
-        "META_APP_ID=123\nWHATSAPP_PHONE_ID=456\nWHATSAPP_TEST_NUMBER=+15550100999\n"
+        "META_APP_ID=123\nWHATSAPP_PHONE_NUMBER_ID=456\nWHATSAPP_TEST_PHONE_NUMBER=+15550100999\n"
     )
     mock = Mock()
     monkeypatch.setattr(whatsapp.requests, "post", mock)
     return mock
-
 
 def test_missing_token_logs_without_network(post, tmp_path, caplog):
     with caplog.at_level("INFO"):
@@ -27,8 +34,8 @@ def test_missing_token_logs_without_network(post, tmp_path, caplog):
     assert "weekly.pdf" in caplog.text
     assert "15550100999" not in caplog.text
 
-
 def test_document_delivery(post, tmp_path, monkeypatch):
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "test-token")
     monkeypatch.setenv("WHATSAPP_TOKEN", "test-token")
     pdf = tmp_path / "weekly.pdf"
     pdf.write_bytes(b"%PDF-test")
@@ -54,8 +61,8 @@ def test_document_delivery(post, tmp_path, monkeypatch):
     assert whatsapp.send_weekly_report(pdf) == "message-id"
     assert post.call_count == 2
 
-
 def test_upload_failure_stops_delivery(post, tmp_path, monkeypatch):
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "test-token")
     monkeypatch.setenv("WHATSAPP_TOKEN", "test-token")
     pdf = tmp_path / "weekly.pdf"
     pdf.write_bytes(b"%PDF-test")

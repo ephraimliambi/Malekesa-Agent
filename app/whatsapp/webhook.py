@@ -1,9 +1,35 @@
+"""
+============================================================
+MALEKESA AGENT
+============================================================
+
+Module:
+    WhatsApp Webhook
+
+File:
+    app/whatsapp/webhook.py
+
+Description:
+    Secure Flask webhook for WhatsApp Cloud API integration.
+
+Responsibilities:
+    1. Verify Meta webhook subscription requests.
+    2. Authenticate incoming requests using HMAC-SHA256.
+    3. Reject unauthorized requests.
+    4. Validate incoming JSON payloads.
+    5. Extract incoming WhatsApp message events.
+    6. Provide a service health endpoint.
+
+============================================================
+"""
+
 import os
 import hmac
 import hashlib
 import logging
 
 from flask import Flask, request, jsonify
+
 
 # --------------------------------------------------
 # CONFIGURATION
@@ -37,7 +63,10 @@ def verify_signature(payload: bytes, signature: str) -> bool:
         hashlib.sha256
     ).hexdigest()
 
-    return hmac.compare_digest(expected_signature, signature)
+    return hmac.compare_digest(
+        expected_signature.encode("utf-8"),
+        signature.encode("utf-8")
+    )
 
 
 # --------------------------------------------------
@@ -51,10 +80,28 @@ def verify_webhook():
     token = request.args.get("hub.verify_token")
     challenge = request.args.get("hub.challenge")
 
-    if mode == "subscribe" and VERIFY_TOKEN and hmac.compare_digest(
-        token or "", VERIFY_TOKEN
+    # Validate required verification parameters
+    if not mode or not token or not challenge:
+
+        logger.warning(
+            "Missing webhook verification parameters."
+        )
+
+        return "Missing verification parameters", 400
+
+    # Verify Meta subscription request
+    if (
+        mode == "subscribe"
+        and VERIFY_TOKEN
+        and hmac.compare_digest(
+            token.encode("utf-8"),
+            VERIFY_TOKEN.encode("utf-8")
+        )
     ):
-        logger.info("Meta webhook verified successfully.")
+
+        logger.info(
+            "Meta webhook verified successfully."
+        )
 
         return challenge, 200
 
@@ -70,32 +117,66 @@ def verify_webhook():
 @app.route("/webhook", methods=["POST"])
 def receive_webhook():
 
-    signature = request.headers.get("X-Hub-Signature-256", "")
+    signature = request.headers.get(
+        "X-Hub-Signature-256",
+        ""
+    )
 
     payload = request.get_data(cache=True)
 
-    # Security verification
-    if not verify_signature(payload, signature):
-        logger.warning("Invalid webhook signature.")
-        return jsonify({"error": "Invalid signature"}), 401
+    # --------------------------------------------------
+    # 1. SECURITY VERIFICATION
+    # --------------------------------------------------
 
-    # Parse incoming JSON
+    if not verify_signature(payload, signature):
+
+        logger.warning("Invalid webhook signature.")
+
+        return jsonify({
+            "error": "Invalid signature"
+        }), 401
+
+    # --------------------------------------------------
+    # 2. PARSE INCOMING JSON
+    # --------------------------------------------------
+
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
-        return jsonify({"error": "Invalid JSON payload"}), 400
+
+        logger.warning("Invalid JSON payload received.")
+
+        return jsonify({
+            "error": "Invalid JSON payload"
+        }), 400
 
     logger.info("WhatsApp webhook event received.")
 
-    # Verify WhatsApp object
-    if data.get("object") != "whatsapp_business_account":
-        return jsonify({"error": "Unsupported webhook object"}), 400
+    # --------------------------------------------------
+    # 3. VERIFY WHATSAPP OBJECT
+    # --------------------------------------------------
 
-    # Extract incoming events
+    if data.get("object") != "whatsapp_business_account":
+
+        logger.warning("Unsupported webhook object.")
+
+        return jsonify({
+            "error": "Unsupported webhook object"
+        }), 400
+
+    # --------------------------------------------------
+    # 4. EXTRACT INCOMING EVENTS
+    # --------------------------------------------------
+
     entries = data.get("entry", [])
 
     if not isinstance(entries, list):
-        return jsonify({"error": "Invalid entry format"}), 400
+
+        logger.warning("Invalid entry format.")
+
+        return jsonify({
+            "error": "Invalid entry format"
+        }), 400
 
     for entry in entries:
 
@@ -128,6 +209,7 @@ def receive_webhook():
                     continue
 
                 sender = message.get("from")
+                message_id = message.get("id")
                 message_type = message.get("type")
 
                 logger.info(
@@ -137,9 +219,16 @@ def receive_webhook():
                 )
 
                 # Message processing will be connected
-                # to handlers.py in the next integration stage.
+                # to app/whatsapp/messages.py during
+                # the next integration stage.
 
-    return jsonify({"status": "EVENT_RECEIVED"}), 200
+    # --------------------------------------------------
+    # 5. ACKNOWLEDGE EVENT
+    # --------------------------------------------------
+
+    return jsonify({
+        "status": "EVENT_RECEIVED"
+    }), 200
 
 
 # --------------------------------------------------

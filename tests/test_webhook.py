@@ -1,0 +1,495 @@
+"""
+============================================================
+MALEKESA AGENT
+============================================================
+
+Module:
+    Automated WhatsApp Webhook Security Tests
+
+File:
+    tests/test_webhook.py
+
+Responsibilities:
+    1. Validate webhook health.
+    2. Validate Meta webhook verification.
+    3. Test HMAC-SHA256 signature verification.
+    4. Reject unauthorized requests.
+    5. Reject malformed JSON payloads.
+    6. Validate incoming WhatsApp events.
+    7. Detect payload tampering.
+
+All tests execute locally without contacting Meta.
+
+============================================================
+"""
+
+import hashlib
+import hmac
+import json
+
+import pytest
+
+import app.whatsapp.webhook as webhook
+
+
+# --------------------------------------------------
+# TEST CONFIGURATION
+# --------------------------------------------------
+
+TEST_VERIFY_TOKEN = "malekesa_test_verify_token"
+TEST_APP_SECRET = "malekesa_test_app_secret"
+
+
+# --------------------------------------------------
+# FLASK TEST CLIENT
+# --------------------------------------------------
+
+@pytest.fixture
+def client(monkeypatch):
+
+    monkeypatch.setattr(
+        webhook,
+        "VERIFY_TOKEN",
+        TEST_VERIFY_TOKEN
+    )
+
+    monkeypatch.setattr(
+        webhook,
+        "APP_SECRET",
+        TEST_APP_SECRET
+    )
+
+    monkeypatch.setitem(
+        webhook.app.config,
+        "TESTING",
+        True
+    )
+
+    with webhook.app.test_client() as test_client:
+        yield test_client
+
+
+# --------------------------------------------------
+# HELPER: GENERATE META SIGNATURE
+# --------------------------------------------------
+
+def generate_signature(payload: bytes) -> str:
+
+    return "sha256=" + hmac.new(
+        TEST_APP_SECRET.encode("utf-8"),
+        payload,
+        hashlib.sha256
+    ).hexdigest()
+
+
+# --------------------------------------------------
+# HELPER: SEND SIGNED REQUEST
+# --------------------------------------------------
+
+def send_signed_request(client, data):
+
+    payload = json.dumps(data).encode("utf-8")
+
+    signature = generate_signature(payload)
+
+    return client.post(
+        "/webhook",
+        data=payload,
+        content_type="application/json",
+        headers={
+            "X-Hub-Signature-256": signature
+        }
+    )
+
+
+# --------------------------------------------------
+# HELPER: BUILD WHATSAPP EVENT
+# --------------------------------------------------
+
+def build_event(value):
+
+    return {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "id": "TEST_ACCOUNT_ID",
+                "changes": [
+                    {
+                        "field": "messages",
+                        "value": value
+                    }
+                ]
+            }
+        ]
+    }
+
+
+# --------------------------------------------------
+# TEST 01: HEALTH ENDPOINT
+# --------------------------------------------------
+
+def test_health_endpoint(client):
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+
+    data = response.get_json()
+
+    assert data["status"] == "healthy"
+    assert data["service"] == "Malekesa Agent"
+    assert data["module"] == "WhatsApp Webhook"
+
+
+# --------------------------------------------------
+# TEST 02: VALID VERIFICATION TOKEN
+# --------------------------------------------------
+
+def test_valid_verification_token(client):
+
+    response = client.get(
+        "/webhook",
+        query_string={
+            "hub.mode": "subscribe",
+            "hub.verify_token": TEST_VERIFY_TOKEN,
+            "hub.challenge": "123456789"
+        }
+    )
+
+    assert response.status_code == 200
+    assert response.get_data(as_text=True) == "123456789"
+
+
+# --------------------------------------------------
+# TEST 03: INVALID VERIFICATION TOKEN
+# --------------------------------------------------
+
+def test_invalid_verification_token(client):
+
+    response = client.get(
+        "/webhook",
+        query_string={
+            "hub.mode": "subscribe",
+            "hub.verify_token": "wrong_token",
+            "hub.challenge": "123456789"
+        }
+    )
+
+    assert response.status_code == 403
+
+
+# --------------------------------------------------
+# TEST 04: MISSING VERIFICATION PARAMETERS
+# --------------------------------------------------
+
+@pytest.mark.parametrize(
+    "missing_parameter",
+    [
+        "hub.mode",
+        "hub.verify_token",
+        "hub.challenge"
+    ]
+)
+def test_missing_verification_parameters(
+    client,
+    missing_parameter
+):
+
+    parameters = {
+        "hub.mode": "subscribe",
+        "hub.verify_token": TEST_VERIFY_TOKEN,
+        "hub.challenge": "123456789"
+    }
+
+    parameters.pop(missing_parameter)
+
+    response = client.get(
+        "/webhook",
+        query_string=parameters
+    )
+
+    assert response.status_code == 400
+
+
+# --------------------------------------------------
+# TEST 05: VALID META SIGNATURE
+# --------------------------------------------------
+
+def test_valid_meta_signature(client):
+
+    data = {
+        "object": "whatsapp_business_account",
+        "entry": []
+    }
+
+    response = send_signed_request(client, data)
+
+    assert response.status_code == 200
+
+    assert response.get_json()["status"] == "EVENT_RECEIVED"
+
+
+# --------------------------------------------------
+# TEST 06: INVALID META SIGNATURE
+# --------------------------------------------------
+
+def test_invalid_meta_signature(client):
+
+    payload = json.dumps({
+        "object": "whatsapp_business_account",
+        "entry": []
+    }).encode("utf-8")
+
+    response = client.post(
+        "/webhook",
+        data=payload,
+        content_type="application/json",
+        headers={
+            "X-Hub-Signature-256": "sha256=invalid"
+        }
+    )
+
+    assert response.status_code == 401
+
+    assert response.get_json()["error"] == "Invalid signature"
+
+
+# --------------------------------------------------
+# TEST 07: MISSING META SIGNATURE
+# --------------------------------------------------
+
+def test_missing_meta_signature(client):
+
+    response = client.post(
+        "/webhook",
+        json={
+            "object": "whatsapp_business_account",
+            "entry": []
+        }
+    )
+
+    assert response.status_code == 401
+
+    assert response.get_json()["error"] == "Invalid signature"
+
+
+# --------------------------------------------------
+# TEST 08: MALFORMED JSON
+# --------------------------------------------------
+
+def test_malformed_json(client):
+
+    payload = b'{"object": invalid_json'
+
+    signature = generate_signature(payload)
+
+    response = client.post(
+        "/webhook",
+        data=payload,
+        content_type="application/json",
+        headers={
+            "X-Hub-Signature-256": signature
+        }
+    )
+
+    assert response.status_code == 400
+
+    assert response.get_json()["error"] == "Invalid JSON payload"
+
+
+# --------------------------------------------------
+# TEST 09: INCOMING WHATSAPP TEXT MESSAGE
+# --------------------------------------------------
+
+def test_incoming_text_message(client, caplog):
+
+    data = build_event({
+        "messaging_product": "whatsapp",
+        "messages": [
+            {
+                "from": "243000000000",
+                "id": "wamid.TEST_TEXT",
+                "timestamp": "1760000000",
+                "type": "text",
+                "text": {
+                    "body": "Bonjour Malekesa Agent"
+                }
+            }
+        ]
+    })
+
+    with caplog.at_level("INFO"):
+        response = send_signed_request(client, data)
+
+    assert response.status_code == 200
+
+    assert response.get_json()["status"] == "EVENT_RECEIVED"
+
+    assert "Type: text" in caplog.text
+
+
+# --------------------------------------------------
+# TEST 10: INCOMING WHATSAPP PDF DOCUMENT
+# --------------------------------------------------
+
+def test_incoming_document_message(client, caplog):
+
+    data = build_event({
+        "messaging_product": "whatsapp",
+        "messages": [
+            {
+                "from": "243000000000",
+                "id": "wamid.TEST_DOCUMENT",
+                "timestamp": "1760000000",
+                "type": "document",
+                "document": {
+                    "id": "TEST_MEDIA_ID",
+                    "filename": "Rapport_Journalier.pdf",
+                    "mime_type": "application/pdf"
+                }
+            }
+        ]
+    })
+
+    with caplog.at_level("INFO"):
+        response = send_signed_request(client, data)
+
+    assert response.status_code == 200
+
+    assert response.get_json()["status"] == "EVENT_RECEIVED"
+
+    assert "Type: document" in caplog.text
+
+
+# --------------------------------------------------
+# TEST 11: TAMPERED REQUEST BODY
+# --------------------------------------------------
+
+def test_tampered_request_body(client):
+
+    original_payload = json.dumps({
+        "object": "whatsapp_business_account",
+        "entry": []
+    }).encode("utf-8")
+
+    signature = generate_signature(original_payload)
+
+    tampered_payload = json.dumps({
+        "object": "whatsapp_business_account",
+        "entry": [],
+        "tampered": True
+    }).encode("utf-8")
+
+    response = client.post(
+        "/webhook",
+        data=tampered_payload,
+        content_type="application/json",
+        headers={
+            "X-Hub-Signature-256": signature
+        }
+    )
+
+    assert response.status_code == 401
+
+
+# --------------------------------------------------
+# TEST 12: WHATSAPP DELIVERY STATUS
+# --------------------------------------------------
+
+def test_delivery_status_event(client):
+
+    data = build_event({
+        "messaging_product": "whatsapp",
+        "statuses": [
+            {
+                "id": "wamid.TEST_STATUS",
+                "status": "delivered",
+                "timestamp": "1760000000",
+                "recipient_id": "243000000000"
+            }
+        ]
+    })
+
+    response = send_signed_request(client, data)
+
+    assert response.status_code == 200
+
+    assert response.get_json()["status"] == "EVENT_RECEIVED"
+
+
+# --------------------------------------------------
+# TEST 13: UNSUPPORTED WEBHOOK OBJECT
+# --------------------------------------------------
+
+def test_unsupported_webhook_object(client):
+
+    response = send_signed_request(
+        client,
+        {
+            "object": "unknown_object",
+            "entry": []
+        }
+    )
+
+    assert response.status_code == 400
+
+    assert (
+        response.get_json()["error"]
+        == "Unsupported webhook object"
+    )
+
+
+# --------------------------------------------------
+# TEST 14: INVALID ENTRY FORMAT
+# --------------------------------------------------
+
+def test_invalid_entry_format(client):
+
+    response = send_signed_request(
+        client,
+        {
+            "object": "whatsapp_business_account",
+            "entry": "invalid_entry"
+        }
+    )
+
+    assert response.status_code == 400
+
+    assert response.get_json()["error"] == "Invalid entry format"
+
+
+# --------------------------------------------------
+# TEST 15: MISSING META APP SECRET
+# --------------------------------------------------
+
+def test_missing_app_secret(client, monkeypatch):
+
+    monkeypatch.setattr(webhook, "APP_SECRET", None)
+
+    response = send_signed_request(
+        client,
+        {
+            "object": "whatsapp_business_account",
+            "entry": []
+        }
+    )
+
+    assert response.status_code == 401
+
+
+# --------------------------------------------------
+# TEST 16: INVALID SUBSCRIPTION MODE
+# --------------------------------------------------
+
+def test_invalid_subscription_mode(client):
+
+    response = client.get(
+        "/webhook",
+        query_string={
+            "hub.mode": "invalid_mode",
+            "hub.verify_token": TEST_VERIFY_TOKEN,
+            "hub.challenge": "123456789"
+        }
+    )
+
+    assert response.status_code == 403

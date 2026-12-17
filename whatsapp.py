@@ -11,26 +11,26 @@ from dotenv import load_dotenv
 logger = logging.getLogger(__name__)
 CAPTION = "Rapport hebdomadaire de Malekesa Agent"
 
-
 def send_weekly_report(pdf: Path) -> str | None:
     """Return the accepted message ID, or None for a tokenless dry run."""
     load_dotenv(Path(__file__).with_name(".env"))
-    token = os.getenv("WHATSAPP_TOKEN", "").strip()
-    recipient = os.getenv("WHATSAPP_TEST_NUMBER", "").strip().removeprefix("+")
+    # Accept BOTH new (.env) and old (.env.example) names
+    token = (os.getenv("WHATSAPP_ACCESS_TOKEN") or os.getenv("WHATSAPP_TOKEN") or "").strip()
+    recipient = (os.getenv("WHATSAPP_TEST_PHONE_NUMBER") or os.getenv("WHATSAPP_TEST_NUMBER") or "").strip().removeprefix("+")
     if not token:
         logger.info("WhatsApp dry run to %s: %s (%s)",
                     "***" + recipient[-4:] if recipient else "unset", CAPTION, pdf.name)
         return None
 
     app_id = os.getenv("META_APP_ID", "").strip()
-    phone_id = os.getenv("WHATSAPP_PHONE_ID", "").strip()
-    for key, value in (("META_APP_ID", app_id), ("WHATSAPP_PHONE_ID", phone_id),
-                       ("WHATSAPP_TEST_NUMBER", recipient)):
+    phone_id = (os.getenv("WHATSAPP_PHONE_NUMBER_ID") or os.getenv("WHATSAPP_PHONE_ID") or "").strip()
+    for key, value in (("META_APP_ID", app_id), ("WHATSAPP_PHONE_NUMBER_ID", phone_id),
+                       ("WHATSAPP_TEST_PHONE_NUMBER", recipient)):
         if not value.isascii() or not value.isdigit():
             raise ValueError(f"{key} must contain digits")
 
     # Cloud API routes both operations by sender phone ID.
-    url = f"https://graph.facebook.com/v23.0/{phone_id}"
+    url = f"https://graph.facebook.com/v27.0/{phone_id}"
     headers = {"Authorization": f"Bearer {token}"}
     with pdf.open("rb") as stream:
         if stream.read(5) != b"%PDF-":
@@ -55,7 +55,6 @@ def send_weekly_report(pdf: Path) -> str | None:
     message_id = response.json()["messages"][0]["id"]
     logger.info("WhatsApp accepted %s for Meta app %s", pdf.name, app_id)
     return message_id
-
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
