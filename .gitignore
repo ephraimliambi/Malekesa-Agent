@@ -1,7 +1,6 @@
-
-# ==================================
+# ==========================================
 # MALEKESA AGENT - GITIGNORE
-# ==================================
+# ==========================================
 
 # Python cache
 __pycache__/
@@ -18,34 +17,58 @@ env/
 .env.*
 !.env.example
 
-# API credentials
+# API credentials and certificates
 secrets/
 credentials/
 *.pem
 *.key
+*.p12
+*.pfx
 
-# Database files
+# SQLite databases
 *.db
 *.sqlite
 *.sqlite3
+
+# SQLite auxiliary files
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 
 # Private business data
 private/
 data/
 backups/
 uploads/
+downloads/
 
-# Generated reports only
+# WhatsApp media and OCR data
+media/
+ocr_output/
+scans/
+extracted_data/
+
+# Generated financial reports
 reports/generated/
 documents/generated/
 
-# Existing confidential report
+# Confidential financial documents
 /Rapport_Semaine_49.pdf
+Rapport_Semaine_*.pdf
+Rapport_Mensuel_*.pdf
 
 # Temporary files
 *.tmp
 *.log
 *.bak
+*.swp
+*.old
 
 # Operating system
 .DS_Store
@@ -59,9 +82,20 @@ desktop.ini
 # Testing and coverage
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
+
+# Python analysis tools
+.mypy_cache/
+.ruff_cache/
+.pyright/
 
 # Distribution
 build/
 dist/
 *.egg-info/
+.eggs/
+
+# ==========================================
+# END OF GITIGNORE
+# ==========================================
