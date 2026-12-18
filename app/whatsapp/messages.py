@@ -8,20 +8,41 @@ Responsibilities:
     - Validate required message fields.
     - Identify message types.
     - Extract text and media metadata.
+    - Verify authorized senders.
     - Route messages to the appropriate processing category.
 
 This module does not perform financial transactions,
 download media or send WhatsApp messages.
 """
-
 import logging
+import os
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-
 logger = logging.getLogger(__name__)
 
+# ============================================================
+# 0. AUTHORIZED SENDERS
+# ============================================================
+
+def normalize_phone(phone: str) -> str:
+    phone = phone.strip().replace(" ", "").replace("+", "")
+    if phone.startswith("0") and len(phone) == 10:
+        if phone.startswith("07"):
+            phone = "256" + phone[1:]
+        elif phone.startswith("08") or phone.startswith("09"):
+            phone = "243" + phone[1:]
+    return phone
+
+AUTHORIZED_PHONES_RAW = os.getenv("AUTHORIZED_WHATSAPP_PHONES", "")
+
+AUTHORIZED_PHONES = {
+    normalize_phone(p) for p in AUTHORIZED_PHONES_RAW.split(",") if p.strip()
+}
+
+def is_authorized(sender: str) -> bool:
+    return normalize_phone(sender) in AUTHORIZED_PHONES
 
 # ============================================================
 # 1. MESSAGE TYPES
@@ -33,7 +54,6 @@ class MessageType(str, Enum):
     IMAGE = "image"
     UNSUPPORTED = "unsupported"
 
-
 # ============================================================
 # 2. MESSAGE ROUTES
 # ============================================================
@@ -43,7 +63,7 @@ class MessageRoute(str, Enum):
     PDF = "pdf"
     OCR = "ocr"
     FALLBACK = "fallback"
-
+    UNAUTHORIZED = "unauthorized"
 
 # ============================================================
 # 3. FRENCH FALLBACK RESPONSES
@@ -64,6 +84,10 @@ INVALID_MEDIA_RESPONSE = (
     "Veuillez le renvoyer."
 )
 
+UNAUTHORIZED_RESPONSE = (
+    "Désolé, cet agent MALEKESA est privé et réservé "
+    "aux utilisateurs autorisés."
+)
 
 # ============================================================
 # 4. MESSAGE DATA MODEL
@@ -87,7 +111,6 @@ class IncomingMessage:
     original_type: str | None = None
     phone_number_id: str | None = None
 
-
 # ============================================================
 # 5. ROUTING RESULT DATA MODEL
 # ============================================================
@@ -97,7 +120,6 @@ class RoutingResult:
     message: IncomingMessage
     route: MessageRoute
     response: str | None = None
-
 
 # ============================================================
 # 6. VALIDATION HELPERS
@@ -113,7 +135,6 @@ def _optional_string(value: Any) -> str | None:
 
     return None
 
-
 def _as_dict(value: Any) -> dict:
     """
     Safely return a dictionary.
@@ -121,14 +142,12 @@ def _as_dict(value: Any) -> dict:
 
     return value if isinstance(value, dict) else {}
 
-
 def _as_list(value: Any) -> list:
     """
     Safely return a list.
     """
 
     return value if isinstance(value, list) else []
-
 
 # ============================================================
 # 7. IDENTIFY MESSAGE TYPE
@@ -149,7 +168,6 @@ def identify_message_type(value: Any) -> MessageType:
         return MessageType.IMAGE
 
     return MessageType.UNSUPPORTED
-
 
 # ============================================================
 # 8. PARSE AN INDIVIDUAL MESSAGE
@@ -259,7 +277,6 @@ def parse_message(
         phone_number_id=phone_number_id,
     )
 
-
 # ============================================================
 # 9. EXTRACT MESSAGES FROM WEBHOOK PAYLOAD
 # ============================================================
@@ -316,7 +333,6 @@ def extract_messages(payload: dict) -> list[IncomingMessage]:
 
     return extracted_messages
 
-
 # ============================================================
 # 10. VALIDATE PDF DOCUMENT METADATA
 # ============================================================
@@ -337,7 +353,6 @@ def is_pdf_document(message: IncomingMessage) -> bool:
     mime_type = (message.mime_type or "").lower()
 
     return mime_type == "application/pdf"
-
 
 # ============================================================
 # 11. VALIDATE IMAGE METADATA
@@ -363,7 +378,6 @@ def is_supported_image(message: IncomingMessage) -> bool:
 
     return mime_type in supported_mime_types
 
-
 # ============================================================
 # 12. ROUTE AN INDIVIDUAL MESSAGE
 # ============================================================
@@ -374,6 +388,19 @@ def route_message(message: IncomingMessage) -> RoutingResult:
 
     Routing does not execute the destination.
     """
+
+    # UNAUTHORIZED -> BLOCK BEFORE ANY FINANCIAL ROUTING
+
+    if not is_authorized(message.sender):
+        logger.warning(
+            "Unauthorized WhatsApp access attempt from: %s",
+            message.sender,
+        )
+        return RoutingResult(
+            message=message,
+            route=MessageRoute.UNAUTHORIZED,
+            response=UNAUTHORIZED_RESPONSE,
+        )
 
     # TEXT -> COMMAND PROCESSING
 
@@ -433,7 +460,6 @@ def route_message(message: IncomingMessage) -> RoutingResult:
         route=MessageRoute.FALLBACK,
         response=UNSUPPORTED_MESSAGE_RESPONSE,
     )
-
 
 # ============================================================
 # 13. PROCESS COMPLETE WEBHOOK PAYLOAD

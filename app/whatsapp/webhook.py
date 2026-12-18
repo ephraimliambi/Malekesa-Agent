@@ -1,7 +1,7 @@
 """
-============================================================
+
 MALEKESA AGENT
-============================================================
+
 
 Module:
     WhatsApp Webhook
@@ -18,9 +18,9 @@ Responsibilities:
     3. Reject unauthorized requests.
     4. Validate incoming JSON payloads.
     5. Extract incoming WhatsApp message events.
-    6. Provide a service health endpoint.
+    6. Route incoming messages via app/whatsapp/messages.py.
+    7. Provide a service health endpoint.
 
-============================================================
 """
 
 import os
@@ -29,7 +29,7 @@ import hashlib
 import logging
 
 from flask import Flask, request, jsonify
-
+from app.whatsapp.messages import process_messages
 
 # --------------------------------------------------
 # CONFIGURATION
@@ -42,7 +42,6 @@ logger = logging.getLogger(__name__)
 
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN")
 APP_SECRET = os.getenv("META_APP_SECRET")
-
 
 # --------------------------------------------------
 # SECURITY: VERIFY META SIGNATURE
@@ -67,7 +66,6 @@ def verify_signature(payload: bytes, signature: str) -> bool:
         expected_signature.encode("utf-8"),
         signature.encode("utf-8")
     )
-
 
 # --------------------------------------------------
 # WEBHOOK VERIFICATION (GET)
@@ -108,7 +106,6 @@ def verify_webhook():
     logger.warning("Webhook verification failed.")
 
     return "Forbidden", 403
-
 
 # --------------------------------------------------
 # RECEIVE WHATSAPP EVENTS (POST)
@@ -223,13 +220,27 @@ def receive_webhook():
                 # the next integration stage.
 
     # --------------------------------------------------
-    # 5. ACKNOWLEDGE EVENT
+    # 5. ROUTE MESSAGES VIA messages.py
+    # --------------------------------------------------
+    # Classification only — no financial operations
+    # are executed at this stage.
+    # data is the validated JSON payload.
+
+    routing_results = process_messages(data)
+
+    for result in routing_results:
+        logger.info(
+            "Incoming WhatsApp message routed to: %s",
+            result.route
+        )
+
+    # --------------------------------------------------
+    # 6. ACKNOWLEDGE EVENT
     # --------------------------------------------------
 
     return jsonify({
         "status": "EVENT_RECEIVED"
     }), 200
-
 
 # --------------------------------------------------
 # HEALTH CHECK
