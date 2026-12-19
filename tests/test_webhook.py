@@ -640,3 +640,74 @@ def test_invoice_owner_approval(client, outbound, tmp_path, monkeypatch):
 @pytest.mark.parametrize("bad", ["Amount: 20 USD", "Amount: 0", "Amount: 1.50", "Amount: 20\nTotal: 30"])
 def test_ambiguous_invoice_no_approval(bad):
     assert webhook.approvals.extract_invoice("Supplier: Test\nDate: 2026-12-19\n" + bad) is None
+
+
+@pytest.fixture
+def report_database(outbound, tmp_path, monkeypatch):
+    from app.database import connection
+
+    monkeypatch.setenv("WHATSAPP_OWNER_PHONE", "243999123456")
+    monkeypatch.setattr(connection, "DATABASE_DIR", tmp_path)
+    monkeypatch.setattr(connection, "DATABASE_PATH", tmp_path / "ledger.db")
+    return connection
+
+
+@pytest.mark.parametrize("command,status,offset", [
+    ("Report this week", "OPEN", 0),
+    ("  report   THIS week ", "CLOSED", 6),
+    ("SEMAINE", "OPEN", 3),
+])
+def test_weekly_report_from_core(client, outbound, report_database, command, status, offset):
+    from contextlib import closing
+    from datetime import date, timedelta
+
+    report_database.initialize_database()
+    start = date.today() - timedelta(days=offset)
+    end = start + timedelta(days=6)
+    # Synthetic period snapshot in an isolated database. No transaction is posted.
+    with closing(report_database.get_connection()) as db:
+        db.execute("""
+            INSERT INTO financial_periods
+            (period_name, start_date, end_date, total_entries, total_expenses,
+             balance_amount, status, closed_at, currency)
+            VALUES ('Kivu week', ?, ?, 125000, 175500, -50500, ?, ?, 'CDF')
+        """, (start.isoformat(), end.isoformat(), status,
+              end.isoformat() if status == "CLOSED" else None))
+        event = build_event({"messages": [incoming("report", command)]})
+        for _ in range(2):
+            assert send_signed_request(client, event).status_code == 200
+        assert db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 0
+    outbound.assert_called_once()
+    payload = outbound.call_args.kwargs["json"]
+    assert payload["to"] == "243999123456"
+    body = payload["text"]["body"]
+    for part in ("Kivu week", status, str(start), str(end), "Income: 125,000 CDF",
+                 "Expenses: 175,500 CDF", "Balance: -50,500 CDF"):
+        assert part in body
+
+
+def test_report_missing_and_stale_ledger(client, outbound, report_database):
+    from app.caisse import periods
+
+    def ask(mid):
+        event = build_event({"messages": [incoming(mid, "Report this week")]})
+        assert send_signed_request(client, event).status_code == 200
+        return outbound.call_args.kwargs["json"]["text"]["body"]
+
+    assert "unavailable" in ask("missing")
+    assert not report_database.get_database_path().exists()
+    report_database.initialize_database()
+    periods.ouvrir_periode("Old week", "2020-01-01", "2020-01-07")
+    assert "No financial period covers" in ask("stale")
+
+
+def test_report_owner_and_account_required(client, outbound, report_database, monkeypatch):
+    from app.whatsapp import messages
+
+    monkeypatch.setattr(messages, "AUTHORIZED_PHONES", {"243999123456", "243999123457"})
+    monkeypatch.setattr(webhook.weekly, "weekly_report", lambda: pytest.fail("unexpected read"))
+    for sender, account in [("243999123457", "12345"), ("243999123456", "99999")]:
+        event = build_event({"metadata": {"phone_number_id": account},
+                             "messages": [incoming("report", "Report this week", sender)]})
+        assert send_signed_request(client, event).status_code == 200
+    outbound.assert_not_called()

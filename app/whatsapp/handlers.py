@@ -293,7 +293,7 @@ def get_help_message() -> str:
         "BONJOUR - Accueil\n"
         "AIDE - Liste des commandes\n"
         "SOLDE - Solde actuel\n"
-        "SEMAINE - Rapport hebdomadaire\n"
+        "SEMAINE / Report this week - Rapport hebdomadaire\n"
         "MOIS - Rapport mensuel\n"
         "RAPPORT - Rapport financier PDF\n"
         "STATUT - Situation financière\n"
