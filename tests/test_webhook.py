@@ -556,3 +556,87 @@ def test_signed_media_queued_once(client, outbound):
     outbound.assert_not_called()
     with closing(webhook.media_worker.connect(webhook.app.config["WHATSAPP_DB_PATH"])) as db:
         assert [row["stage"] for row in db.execute("SELECT stage FROM media_jobs")] == ["download"]
+
+
+def invoice_pdf(supplier):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+
+    pdf = PdfWriter()
+    page = pdf.add_blank_page(width=400, height=400)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page["/Resources"][NameObject("/Font")] = DictionaryObject({NameObject("/F1"): font})
+    stream = DecodedStreamObject()
+    stream.set_data((f"BT /F1 12 Tf 30 350 Td (Fournisseur: {supplier}) Tj "
+                     "0 -20 Td (Date: 19/12/2026) Tj "
+                     "0 -20 Td (Montant total: 125 000 CDF) Tj ET").encode())
+    page[NameObject("/Contents")] = pdf._add_object(stream)
+    output = BytesIO()
+    pdf.write(output)
+    return output.getvalue()
+
+
+def test_invoice_owner_approval(client, outbound, tmp_path, monkeypatch):
+    from contextlib import closing
+    from unittest.mock import MagicMock
+    from app.whatsapp import messages, media_worker
+
+    owner, sender = "243999123456", "243999123457"
+    monkeypatch.setattr(messages, "AUTHORIZED_PHONES", {owner, sender})
+    monkeypatch.setenv("WHATSAPP_OWNER_PHONE", owner)
+    path = webhook.app.config["WHATSAPP_DB_PATH"]
+
+    def post(message):
+        assert send_signed_request(client, build_event({"messages": [message]})).status_code == 200
+
+    def upload(mid, supplier):
+        data = invoice_pdf(supplier)
+        post({"id": mid, "type": "document", "from": sender,
+              "document": {"mime_type": "application/pdf", "id": "123"}})
+        with webhook.WhatsAppClient() as api:
+            meta, body = MagicMock(), MagicMock()
+            for response in (meta, body):
+                response.__enter__.return_value = response
+                response.status_code = 200
+            meta.json.return_value = dict(id="123", url="https://lookaside.fbsbx.com/file",
+                mime_type="application/pdf", file_size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            body.headers = {"Content-Type": "application/pdf"}
+            body.iter_content.return_value = [data]
+            api.session.get = MagicMock(side_effect=[meta, body])
+            assert media_worker.run_one(api, path, tmp_path)
+            assert (tmp_path / (hashlib.sha256(data).hexdigest() + ".pdf")).read_bytes() == data
+            assert media_worker.run_one(api, path, tmp_path)
+            assert media_worker.run_one(api, path, tmp_path)
+
+    upload("first", "Kivu")
+    prompt = outbound.call_args.kwargs["json"]
+    assert prompt["to"] == owner
+    for value in ("Kivu", "2026-12-19", "125000 CDF", "Is this correct? Reply YES"):
+        assert value in prompt["text"]["body"]
+    with closing(media_worker.connect(path)) as db:
+        post(incoming("wrong", "YES", sender))
+        post(incoming("maybe", "YES please"))
+        post(dict(incoming("old", "YES"), timestamp="100"))
+        assert not db.execute("SELECT * FROM dry_run_entries").fetchall()
+        post(incoming("approved", "YES"))
+        row = db.execute("SELECT * FROM dry_run_entries").fetchone()
+        assert (row["supplier"], row["exit_amount"], row["recorded_by"]) == ("Kivu", 125000, owner)
+        count = outbound.call_count
+        upload("copy", "Kivu")
+        assert outbound.call_count == count
+        upload("second", "Goma")
+        post(incoming("approved", "YES"))
+        post(incoming("declined", "NO"))
+        post(incoming("late", "YES"))
+        assert db.execute("SELECT COUNT(*) FROM dry_run_entries").fetchone()[0] == 1
+        assert db.execute("SELECT state FROM invoice_reviews WHERE job='second'").fetchone()[0] == "declined"
+
+
+@pytest.mark.parametrize("bad", ["Amount: 20 USD", "Amount: 0", "Amount: 1.50", "Amount: 20\nTotal: 30"])
+def test_ambiguous_invoice_no_approval(bad):
+    assert webhook.approvals.extract_invoice("Supplier: Test\nDate: 2026-12-19\n" + bad) is None

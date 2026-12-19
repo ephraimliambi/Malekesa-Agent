@@ -1,4 +1,5 @@
 """Persistent WhatsApp media queue. Run with python -m app.whatsapp.media_worker."""
+import hashlib
 import json
 import logging
 import sqlite3
@@ -10,6 +11,7 @@ from pathlib import Path
 from PIL import Image
 from pypdf import PdfReader
 
+from . import approvals
 from .client import WhatsAppAPIError, WhatsAppClient
 from .handlers import DEFAULT_DB_PATH
 from .media import DOWNLOAD_DIR, MediaError, MediaTransferError, download_media
@@ -48,11 +50,15 @@ def parse_file(path):
     """Inspect saved content without performing financial extraction."""
     if path.suffix == ".pdf":
         with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != path.stem:
+                raise ValueError("Saved PDF changed")
+            stream.seek(0)
             pdf = PdfReader(stream, strict=True)
             if pdf.is_encrypted or not 1 <= len(pdf.pages) <= 200:
                 raise ValueError("Unsupported PDF")
-            characters = sum(len(page.extract_text() or "") for page in pdf.pages)
-            return {"pages": len(pdf.pages), "characters": characters}
+            text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+            return {"pages": len(pdf.pages), "characters": len(text),
+                    "invoice": approvals.extract_invoice(text)}
 
     expected = {".jpg": "JPEG", ".png": "PNG"}[path.suffix]
     with Image.open(path, formats=[expected]) as image:
@@ -64,7 +70,7 @@ def parse_file(path):
         return {"width": image.width, "height": image.height}
 
 
-def advance(job, client, directory):
+def advance(job, client, directory, db):
     data = json.loads(job["payload"])
     data["message_type"] = MessageType(data["message_type"])
     message = IncomingMessage(**data)
@@ -100,10 +106,25 @@ def advance(job, client, directory):
     rejected = job["stage"] == "reject"
     reply = ("Fichier illisible ou non pris en charge. Veuillez le renvoyer."
              if rejected else "Fichier reçu et enregistré. Aucune écriture financière créée.")
-    result = client.send_text_message(normalize_phone(message.sender), reply)
+    recipient = normalize_phone(message.sender)
+    parsed = json.loads(summary) if summary else {}
+    invoice = parsed.get("invoice")
+    if invoice:
+        recipient = approvals.owner_phone()
+        if not recipient:
+            raise ValueError("Missing authorized owner")
+        reply = approvals.reserve(db, Path(path).stem, job["id"], invoice, recipient)
+        if reply in ("waiting", "duplicate"):
+            return reply, path, summary
+    elif "pages" in parsed:
+        reply = "PDF saved. Could not verify supplier, date and amount. No entry created."
+    result = client.send_text_message(recipient, reply)
     sent = result.get("messages") if isinstance(result, dict) else None
     if not (isinstance(sent, list) and sent and isinstance(sent[0], dict) and sent[0].get("id")):
         raise WhatsAppAPIError("Missing outbound message ID")
+    if invoice:
+        db.execute("""UPDATE invoice_reviews SET state='pending', prompted=?
+                      WHERE job=? AND state='sending'""", (int(time.time()), job["id"]))
     return ("rejected" if rejected else "done"), path, summary
 
 
@@ -122,17 +143,24 @@ def run_one(client, db_path=DEFAULT_DB_PATH, directory=DOWNLOAD_DIR, *, now=None
             return False
         key = (job["id"], job["version"])
         try:
-            stage, path, summary = advance(job, client, directory)
+            stage, path, summary = advance(job, client, directory, db)
         except Exception as exc:
             attempts = job["attempts"]
             stage = "failed" if attempts >= MAX_ATTEMPTS else job["stage"]
             due = (time.time() if now is None else now) + 30 * 2 ** (attempts - 1)
+            if stage == "failed" and job["stage"] == "notify":
+                approvals.initialize(db)
+                db.execute("DELETE FROM invoice_reviews WHERE job=? AND state='sending'", (job["id"],))
             logger.warning("Media stage %s failed (%s)", job["stage"], type(exc).__name__)
             db.execute("""
                 UPDATE media_jobs SET stage=?, error=?, due=?
                 WHERE id=? AND version=?
             """, (stage, type(exc).__name__, due, *key))
         else:
+            if stage == "waiting":
+                db.execute("UPDATE media_jobs SET due=?, attempts=0 WHERE id=? AND version=?",
+                           (start + 10, *key))
+                return True
             db.execute("""
                 UPDATE media_jobs SET stage=?, path=?, summary=?, attempts=0, due=0, error=NULL
                 WHERE id=? AND version=?

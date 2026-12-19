@@ -32,7 +32,7 @@ from flask import Flask, request, jsonify
 import sqlite3
 from contextlib import closing
 
-from app.whatsapp import handlers, media_worker
+from app.whatsapp import approvals, handlers, media_worker
 from app.whatsapp.client import WhatsAppAPIError, WhatsAppClient
 from app.whatsapp.messages import MessageRoute, RoutingResult, normalize_phone, process_messages
 
@@ -220,7 +220,13 @@ def dispatch_reply(result: RoutingResult) -> None:
         return
 
     if result.route == MessageRoute.COMMAND:
-        reply = handlers.handle_command(message.text or "").response
+        if (message.text or "").strip().upper() in ("YES", "NO"):
+            if message.phone_number_id and message.phone_number_id != os.getenv("WHATSAPP_PHONE_NUMBER_ID"):
+                return
+            with closing(media_worker.connect(db_path)) as db:
+                reply = approvals.decide(db, message)
+        else:
+            reply = handlers.handle_command(message.text or "").response
     else:
         reply = result.response
 
