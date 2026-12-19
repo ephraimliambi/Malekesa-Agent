@@ -103,6 +103,10 @@ class MediaError(WhatsAppAPIError):
 # 4. HTTP RESPONSE VALIDATION
 # ============================================================
 
+class MediaTransferError(MediaError):
+    """Transport or storage failure that can be retried."""
+
+
 def _check_response(response):
     """
     Accept successful HTTP 200 responses only.
@@ -371,7 +375,7 @@ def download_media(
         # Prevent sensitive URLs and access tokens
         # from appearing in error messages.
 
-        raise MediaError(
+        raise MediaTransferError(
             "Unable to retrieve or store media."
         ) from None
 

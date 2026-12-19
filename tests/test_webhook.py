@@ -545,3 +545,14 @@ def test_fallback_requires_meta_acceptance(client, outbound):
     outbound.return_value.json.return_value = {}
     assert send_signed_request(client, build_event({"messages": [message]})).status_code == 503
     assert "MALEKESA" in outbound.call_args.kwargs["json"]["text"]["body"]
+
+
+def test_signed_media_queued_once(client, outbound):
+    from contextlib import closing
+    message = {"from": "243999123456", "id": "doc", "type": "document",
+               "document": {"id": "567", "mime_type": "application/pdf"}}
+    for _ in range(2):
+        assert send_signed_request(client, build_event({"messages": [message]})).status_code == 200
+    outbound.assert_not_called()
+    with closing(webhook.media_worker.connect(webhook.app.config["WHATSAPP_DB_PATH"])) as db:
+        assert [row["stage"] for row in db.execute("SELECT stage FROM media_jobs")] == ["download"]

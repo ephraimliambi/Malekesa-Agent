@@ -731,3 +731,83 @@ def test_failure_cleans_up(
 # ============================================================
 # END OF TEST SUITE
 # ============================================================
+
+@pytest.mark.parametrize("fmt,mime", [
+    ("PDF", "application/pdf"), ("JPEG", "image/jpeg"), ("PNG", "image/png")
+])
+def test_real_media_recovery(setup_download, tmp_path, fmt, mime):
+    from contextlib import closing
+    from io import BytesIO
+    from pathlib import Path
+    import json
+    from PIL import Image
+    from app.whatsapp import media_worker as worker
+    from app.whatsapp.client import WhatsAppAPIError
+
+    stream = BytesIO()
+    Image.new("RGB", (32, 16), "blue").save(stream, format=fmt)
+    data = stream.getvalue()
+    client, message, meta, body = setup_download(data, mime)
+    db = tmp_path / "jobs.db"
+    worker.enqueue(message, db)
+    worker.enqueue(message, db)
+    client.session.get.side_effect = [requests.Timeout(), meta, body]
+    client.send_text_message = MagicMock(side_effect=[
+        WhatsAppAPIError("timeout"), {"messages": [{"id": "sent"}]}
+    ])
+
+    def step(now):
+        return worker.run_one(client, db, tmp_path, now=now)
+
+    assert step(0)
+    assert not step(29)
+    assert step(30)
+    with closing(worker.connect(db)) as conn:
+        job = conn.execute("SELECT * FROM media_jobs").fetchone()
+        assert job["stage"] == "parse"
+        assert Path(job["path"]).read_bytes() == data
+        # Simulate a worker exiting after acquiring a lease.
+        conn.execute("UPDATE media_jobs SET due=330")
+    assert not step(329)
+    assert step(330)
+    assert step(331)
+    assert not step(360)
+    assert step(361)
+    worker.enqueue(message, db)
+    assert not step(9999)
+    assert client.session.get.call_count == 3
+    assert client.send_text_message.call_count == 2
+    with closing(worker.connect(db)) as conn:
+        job = conn.execute("SELECT * FROM media_jobs").fetchone()
+        assert job["stage"] == "done"
+        summary = json.loads(job["summary"])
+        if fmt == "PDF":
+            assert summary["pages"] == 1
+        else:
+            assert summary == {"width": 32, "height": 16}
+
+
+def test_invalid_pdf_rejected_after_save(setup_download, tmp_path):
+    from app.whatsapp import media_worker as worker
+    client, message, _, _ = setup_download(b"%PDF-1.7\nnot a document")
+    client.send_text_message = MagicMock(return_value={"messages": [{"id": "sent"}]})
+    db = tmp_path / "jobs.db"
+    worker.enqueue(message, db)
+    for _ in range(3):
+        assert worker.run_one(client, db, tmp_path)
+    assert "illisible" in client.send_text_message.call_args.args[1]
+    assert not worker.run_one(client, db, tmp_path)
+
+
+def test_media_retry_exhaustion(setup_download, tmp_path):
+    from contextlib import closing
+    from app.whatsapp import media_worker as worker
+    client, message, _, _ = setup_download()
+    client.session.get.side_effect = requests.Timeout()
+    db = tmp_path / "jobs.db"
+    worker.enqueue(message, db)
+    for now in (0, 30, 90, 210, 450):
+        assert worker.run_one(client, db, tmp_path, now=now)
+    assert not worker.run_one(client, db, tmp_path, now=9999)
+    with closing(worker.connect(db)) as conn:
+        assert conn.execute("SELECT stage FROM media_jobs").fetchone()[0] == "failed"

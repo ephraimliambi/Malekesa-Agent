@@ -32,7 +32,7 @@ from flask import Flask, request, jsonify
 import sqlite3
 from contextlib import closing
 
-from app.whatsapp import handlers
+from app.whatsapp import handlers, media_worker
 from app.whatsapp.client import WhatsAppAPIError, WhatsAppClient
 from app.whatsapp.messages import MessageRoute, RoutingResult, normalize_phone, process_messages
 
@@ -214,21 +214,19 @@ def dispatch_reply(result: RoutingResult) -> None:
     if not handlers.normalize_phone_number(recipient):
         return
 
+    db_path = app.config.get("WHATSAPP_DB_PATH", handlers.DEFAULT_DB_PATH)
+    if result.route in (MessageRoute.PDF, MessageRoute.OCR):
+        media_worker.enqueue(message, db_path)
+        return
+
     if result.route == MessageRoute.COMMAND:
         reply = handlers.handle_command(message.text or "").response
-    elif result.route == MessageRoute.PDF:
-        reply = handlers.handle_document(
-            message.media_id, message.mime_type or "application/pdf", message.filename
-        ).response
-    elif result.route == MessageRoute.OCR:
-        reply = handlers.handle_image(message.media_id, message.mime_type).response
     else:
         reply = result.response
 
     if not reply:
         return
 
-    db_path = app.config.get("WHATSAPP_DB_PATH", handlers.DEFAULT_DB_PATH)
     if not handlers.register_message(message.message_id, recipient, db_path):
         return
 

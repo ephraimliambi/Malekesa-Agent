@@ -5,6 +5,8 @@ description = "Malekesa Agent - Financial + WhatsApp Agent"
 requires-python = ">=3.12"
 dependencies = [
     "flask>=3.1.3",
+    "pillow>=13.0.0",
+    "pypdf>=7.4.2",
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
 ]
