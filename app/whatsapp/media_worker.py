@@ -17,6 +17,9 @@ from .handlers import DEFAULT_DB_PATH
 from .media import DOWNLOAD_DIR, MediaError, MediaTransferError, download_media
 from .messages import IncomingMessage, MessageType, is_authorized, normalize_phone
 
+from app.whatsapp.log_safety import configure_logging
+
+configure_logging()
 MAX_ATTEMPTS = 5
 LEASE_SECONDS = 300
 logger = logging.getLogger(__name__)

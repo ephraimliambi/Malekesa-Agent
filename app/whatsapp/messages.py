@@ -397,10 +397,7 @@ def route_message(message: IncomingMessage) -> RoutingResult:
     # UNAUTHORIZED -> BLOCK BEFORE ANY FINANCIAL ROUTING
 
     if not is_authorized(message.sender):
-        logger.warning(
-            "Unauthorized WhatsApp access attempt from: %s",
-            message.sender,
-        )
+        logger.warning("Unauthorized WhatsApp access attempt.")
         return RoutingResult(
             message=message,
             route=MessageRoute.UNAUTHORIZED,

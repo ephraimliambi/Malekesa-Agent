@@ -711,3 +711,38 @@ def test_report_owner_and_account_required(client, outbound, report_database, mo
                              "messages": [incoming("report", "Report this week", sender)]})
         assert send_signed_request(client, event).status_code == 200
     outbound.assert_not_called()
+
+
+def test_sensitive_webhook_logs(client, outbound, caplog, monkeypatch):
+    import logging
+    from app.whatsapp.client import WhatsAppAPIError
+
+    secret = "synthetic-private-value"
+    monkeypatch.setattr(webhook, "VERIFY_TOKEN", secret)
+    outbound.side_effect = WhatsAppAPIError("Bearer " + secret)
+    with caplog.at_level(logging.DEBUG):
+        url = "/webhook?hub.mode=subscribe&hub.verify_token=" + secret + "&hub.challenge=1"
+        assert client.get(url).status_code == 200
+        logging.getLogger("werkzeug").info("GET %s", url)
+        logging.getLogger("urllib3.connectionpool").warning("Retrying %s", secret)
+        logging.getLogger("pypdf._reader").warning("Invalid bytes %s", secret)
+        event = build_event({"messages": [
+            incoming("secret-id", secret, "243999987654"),
+            incoming("owner-id", secret),
+        ]})
+        assert send_signed_request(client, event).status_code == 503
+    assert "dispatch failed" in caplog.text
+    for value in (secret, "243999987654", "243999123456", "secret-id", "owner-id"):
+        assert value not in caplog.text
+
+
+def test_unexpected_failure_sanitized(client, monkeypatch, caplog):
+    def fail(_):
+        raise RuntimeError("private-exception-content")
+
+    monkeypatch.setattr(webhook, "process_messages", fail)
+    monkeypatch.setitem(webhook.app.config, "PROPAGATE_EXCEPTIONS", False)
+    response = send_signed_request(client, build_event({"messages": []}))
+    assert response.status_code == 500
+    assert "Unhandled webhook error" in caplog.text
+    assert "private-exception-content" not in caplog.text + response.get_data(as_text=True)

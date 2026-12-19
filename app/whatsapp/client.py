@@ -580,10 +580,6 @@ if __name__ == "__main__":
 
         print("WhatsApp client initialized successfully.")
 
-        print("Graph API:", GRAPH_API_VERSION)
-
-        print("Phone Number ID:", client.phone_number_id)
-
         print("Authentication: CONFIGURED")
 
         client.close()

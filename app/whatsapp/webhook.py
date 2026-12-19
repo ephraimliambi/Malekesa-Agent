@@ -40,8 +40,17 @@ from app.whatsapp.messages import MessageRoute, RoutingResult, normalize_phone, 
 # CONFIGURATION
 # --------------------------------------------------
 
-app = Flask(__name__)
+class WebhookApp(Flask):
+    def log_exception(self, exc_info):
+        # Flask's default exception logger includes raw exception text.
+        self.logger.error("Unhandled webhook error.")
 
+
+app = WebhookApp(__name__)
+
+from app.whatsapp.log_safety import configure_logging
+
+configure_logging()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 

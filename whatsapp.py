@@ -8,6 +8,9 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+from app.whatsapp.log_safety import configure_logging
+
+configure_logging()
 logger = logging.getLogger(__name__)
 CAPTION = "Rapport hebdomadaire de Malekesa Agent"
 
@@ -18,8 +21,7 @@ def send_weekly_report(pdf: Path) -> str | None:
     token = (os.getenv("WHATSAPP_ACCESS_TOKEN") or os.getenv("WHATSAPP_TOKEN") or "").strip()
     recipient = (os.getenv("WHATSAPP_TEST_PHONE_NUMBER") or os.getenv("WHATSAPP_TEST_NUMBER") or "").strip().removeprefix("+")
     if not token:
-        logger.info("WhatsApp dry run to %s: %s (%s)",
-                    "***" + recipient[-4:] if recipient else "unset", CAPTION, pdf.name)
+        logger.info("WhatsApp dry run: %s", CAPTION)
         return None
 
     app_id = os.getenv("META_APP_ID", "").strip()
@@ -53,7 +55,7 @@ def send_weekly_report(pdf: Path) -> str | None:
     )
     response.raise_for_status()
     message_id = response.json()["messages"][0]["id"]
-    logger.info("WhatsApp accepted %s for Meta app %s", pdf.name, app_id)
+    logger.info("WhatsApp accepted weekly report.")
     return message_id
 
 if __name__ == "__main__":
@@ -63,5 +65,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         send_weekly_report(args.pdf)
-    except (OSError, ValueError, KeyError, IndexError) as error:
-        parser.exit(1, f"WhatsApp delivery failed: {error}\n")
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        parser.exit(1, "WhatsApp delivery failed.\n")

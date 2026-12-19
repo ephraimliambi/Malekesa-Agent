@@ -31,7 +31,7 @@ def test_missing_token_logs_without_network(post, tmp_path, caplog):
         assert whatsapp.send_weekly_report(tmp_path / "weekly.pdf") is None
     post.assert_not_called()
     assert whatsapp.CAPTION in caplog.text
-    assert "weekly.pdf" in caplog.text
+    assert "weekly.pdf" not in caplog.text
     assert "15550100999" not in caplog.text
 
 def test_document_delivery(post, tmp_path, monkeypatch):
