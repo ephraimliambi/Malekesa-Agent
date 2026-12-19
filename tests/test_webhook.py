@@ -493,3 +493,55 @@ def test_invalid_subscription_mode(client):
     )
 
     assert response.status_code == 403
+
+@pytest.fixture
+def outbound(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+    import requests
+    from app.whatsapp import messages
+
+    monkeypatch.setattr(messages, "AUTHORIZED_PHONES", {"243999123456"})
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "test-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "12345")
+    monkeypatch.setitem(webhook.app.config, "WHATSAPP_DB_PATH", tmp_path / "wa.db")
+    request = Mock()
+    request.return_value.ok = True
+    request.return_value.json.return_value = {"messages": [{"id": "wamid.sent"}]}
+    monkeypatch.setattr(requests.Session, "request", request)
+    return request
+
+
+def incoming(mid, body="Bonjour", sender="243999123456"):
+    return {"id": mid, "from": sender, "type": "text", "text": {"body": body}}
+
+
+def test_signed_dispatch_once(client, outbound):
+    event = build_event({"messages": [incoming("one"), incoming("two", sender="243000000000")]})
+    for _ in range(2):
+        assert send_signed_request(client, event).status_code == 200
+    outbound.assert_called_once()
+    request = outbound.call_args.kwargs
+    assert request["method"] == "POST"
+    assert request["url"].endswith("/12345/messages")
+    assert request["json"]["to"] == "243999123456"
+    assert "Bienvenue" in request["json"]["text"]["body"]
+
+
+def test_retry_only_failed_reply(client, outbound):
+    import requests
+
+    outbound.side_effect = [requests.Timeout(), outbound.return_value, outbound.return_value]
+    event = build_event({"messages": [incoming("a", "xyz"), incoming("b")]})
+    assert send_signed_request(client, event).status_code == 503
+    assert send_signed_request(client, event).status_code == 200
+    bodies = [call.kwargs["json"]["text"]["body"] for call in outbound.call_args_list]
+    assert len(bodies) == 3
+    assert "inconnue" in bodies[0] == bodies[2]
+    assert "Bienvenue" in bodies[1]
+
+
+def test_fallback_requires_meta_acceptance(client, outbound):
+    message = {"id": "audio", "from": "243999123456", "type": "audio"}
+    outbound.return_value.json.return_value = {}
+    assert send_signed_request(client, build_event({"messages": [message]})).status_code == 503
+    assert "MALEKESA" in outbound.call_args.kwargs["json"]["text"]["body"]

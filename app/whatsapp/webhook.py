@@ -29,7 +29,12 @@ import hashlib
 import logging
 
 from flask import Flask, request, jsonify
-from app.whatsapp.messages import process_messages
+import sqlite3
+from contextlib import closing
+
+from app.whatsapp import handlers
+from app.whatsapp.client import WhatsAppAPIError, WhatsAppClient
+from app.whatsapp.messages import MessageRoute, RoutingResult, normalize_phone, process_messages
 
 # --------------------------------------------------
 # CONFIGURATION
@@ -175,64 +180,18 @@ def receive_webhook():
             "error": "Invalid entry format"
         }), 400
 
-    for entry in entries:
+    failed = False
+    for result in process_messages(data):
+        logger.info("Incoming WhatsApp message received. Type: %s",
+                    result.message.message_type.value)
+        try:
+            dispatch_reply(result)
+        except (WhatsAppAPIError, ValueError, sqlite3.Error, OSError):
+            logger.error("WhatsApp reply dispatch failed.")
+            failed = True
 
-        if not isinstance(entry, dict):
-            continue
-
-        changes = entry.get("changes", [])
-
-        if not isinstance(changes, list):
-            continue
-
-        for change in changes:
-
-            if not isinstance(change, dict):
-                continue
-
-            value = change.get("value", {})
-
-            if not isinstance(value, dict):
-                continue
-
-            messages = value.get("messages", [])
-
-            if not isinstance(messages, list):
-                continue
-
-            for message in messages:
-
-                if not isinstance(message, dict):
-                    continue
-
-                sender = message.get("from")
-                message_id = message.get("id")
-                message_type = message.get("type")
-
-                logger.info(
-                    "Incoming WhatsApp message received. "
-                    "Type: %s",
-                    message_type
-                )
-
-                # Message processing will be connected
-                # to app/whatsapp/messages.py during
-                # the next integration stage.
-
-    # --------------------------------------------------
-    # 5. ROUTE MESSAGES VIA messages.py
-    # --------------------------------------------------
-    # Classification only — no financial operations
-    # are executed at this stage.
-    # data is the validated JSON payload.
-
-    routing_results = process_messages(data)
-
-    for result in routing_results:
-        logger.info(
-            "Incoming WhatsApp message routed to: %s",
-            result.route
-        )
+    if failed:
+        return jsonify({"error": "Reply dispatch failed"}), 503
 
     # --------------------------------------------------
     # 6. ACKNOWLEDGE EVENT
@@ -241,6 +200,55 @@ def receive_webhook():
     return jsonify({
         "status": "EVENT_RECEIVED"
     }), 200
+
+# --------------------------------------------------
+# OUTBOUND REPLIES
+# --------------------------------------------------
+
+def dispatch_reply(result: RoutingResult) -> None:
+    if result.route == MessageRoute.UNAUTHORIZED:
+        return
+
+    message = result.message
+    recipient = normalize_phone(message.sender)
+    if not handlers.normalize_phone_number(recipient):
+        return
+
+    if result.route == MessageRoute.COMMAND:
+        reply = handlers.handle_command(message.text or "").response
+    elif result.route == MessageRoute.PDF:
+        reply = handlers.handle_document(
+            message.media_id, message.mime_type or "application/pdf", message.filename
+        ).response
+    elif result.route == MessageRoute.OCR:
+        reply = handlers.handle_image(message.media_id, message.mime_type).response
+    else:
+        reply = result.response
+
+    if not reply:
+        return
+
+    db_path = app.config.get("WHATSAPP_DB_PATH", handlers.DEFAULT_DB_PATH)
+    if not handlers.register_message(message.message_id, recipient, db_path):
+        return
+
+    try:
+        with WhatsAppClient() as client:
+            response = client.send_text_message(recipient, reply)
+            sent = response.get("messages") if isinstance(response, dict) else None
+            if not (isinstance(sent, list) and sent and isinstance(sent[0], dict)
+                    and sent[0].get("id")):
+                raise WhatsAppAPIError("Missing outbound message ID.")
+    except (WhatsAppAPIError, ValueError, OSError):
+        # Allow webhook redelivery to retry only the failed message.
+        with closing(sqlite3.connect(db_path, timeout=10)) as connection:
+            connection.execute(
+                "DELETE FROM processed_messages WHERE message_id = ?",
+                (message.message_id,),
+            )
+            connection.commit()
+        raise
+
 
 # --------------------------------------------------
 # HEALTH CHECK

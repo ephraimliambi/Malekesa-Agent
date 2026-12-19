@@ -19,6 +19,11 @@ import os
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[2] / '.env')
 
 logger = logging.getLogger(__name__)
 
