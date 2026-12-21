@@ -581,7 +581,12 @@ def invoice_pdf(supplier):
     return output.getvalue()
 
 
-def test_invoice_owner_approval(client, outbound, tmp_path, monkeypatch):
+@pytest.mark.parametrize("caption, litres", [("", None), ("Diesel 50 L", 50), ("mazout", None)])
+def test_invoice_owner_approval(client, outbound, tmp_path, monkeypatch, report_database, caption, litres):
+    from app.caisse.periods import ouvrir_periode
+
+    report_database.initialize_database()
+    ouvrir_periode("Invoice week", "2026-12-14", "2026-12-20")
     from contextlib import closing
     from unittest.mock import MagicMock
     from app.whatsapp import messages, media_worker
@@ -597,7 +602,7 @@ def test_invoice_owner_approval(client, outbound, tmp_path, monkeypatch):
     def upload(mid, supplier):
         data = invoice_pdf(supplier)
         post({"id": mid, "type": "document", "from": sender,
-              "document": {"mime_type": "application/pdf", "id": "123"}})
+              "document": {"caption": caption, "mime_type": "application/pdf", "id": "123"}})
         with webhook.WhatsAppClient() as api:
             meta, body = MagicMock(), MagicMock()
             for response in (meta, body):
@@ -618,14 +623,14 @@ def test_invoice_owner_approval(client, outbound, tmp_path, monkeypatch):
     assert prompt["to"] == owner
     for value in ("Kivu", "2026-12-19", "125000 CDF", "Is this correct? Reply YES"):
         assert value in prompt["text"]["body"]
-    with closing(media_worker.connect(path)) as db:
+    with closing(media_worker.connect(path)) as db, closing(report_database.get_connection()) as ledger:
         post(incoming("wrong", "YES", sender))
         post(incoming("maybe", "YES please"))
         post(dict(incoming("old", "YES"), timestamp="100"))
-        assert not db.execute("SELECT * FROM dry_run_entries").fetchall()
+        assert not ledger.execute("SELECT * FROM transactions").fetchall()
         post(incoming("approved", "YES"))
-        row = db.execute("SELECT * FROM dry_run_entries").fetchone()
-        assert (row["supplier"], row["exit_amount"], row["recorded_by"]) == ("Kivu", 125000, owner)
+        row = ledger.execute("SELECT * FROM transactions").fetchone()
+        assert (row["description"], row["exit_amount"], row["recorded_by"]) == ("Kivu", 125000, owner)
         count = outbound.call_count
         upload("copy", "Kivu")
         assert outbound.call_count == count
@@ -633,7 +638,20 @@ def test_invoice_owner_approval(client, outbound, tmp_path, monkeypatch):
         post(incoming("approved", "YES"))
         post(incoming("declined", "NO"))
         post(incoming("late", "YES"))
-        assert db.execute("SELECT COUNT(*) FROM dry_run_entries").fetchone()[0] == 1
+        assert ledger.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 1
+        totals = ledger.execute("SELECT total_expenses, balance_amount FROM financial_periods").fetchone()
+        assert tuple(totals) == (125000, -125000)
+        if caption:
+            purchases = ledger.execute("SELECT litres, litres_missing, price_per_litre, stock_litres FROM mazout_stock").fetchall()
+            assert [tuple(p) for p in purchases] == [(litres, litres is None, 2500 if litres else None, litres or 0)]
+            assert ("litres missing" if litres is None else "50 L") in prompt["text"]["body"]
+            if litres:
+                upload("third", "Kisangani")
+                post(incoming("approved-third", "YES"))
+                stock = ledger.execute("SELECT stock_litres FROM mazout_stock ORDER BY transaction_id")
+                assert [r[0] for r in stock] == [50, 100]
+        else:
+            assert row["notes"] is None
         assert db.execute("SELECT state FROM invoice_reviews WHERE job='second'").fetchone()[0] == "declined"
 
 
@@ -746,3 +764,17 @@ def test_unexpected_failure_sanitized(client, monkeypatch, caplog):
     assert response.status_code == 500
     assert "Unhandled webhook error" in caplog.text
     assert "private-exception-content" not in caplog.text + response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("supplier, details, expected", [
+    ("Station-service Kivu", "Litres: 12,5", 12.5),
+    ("Kivu", "Type: mazout - 20 L", 20),
+    ("Kivu", "Gasoil 20 L or 25 L", None),
+    ("Kivu", "Carburant 2500 CDF/L", None),
+])
+def test_mazout_receipt_details(supplier, details, expected):
+    invoice = webhook.approvals.extract_invoice(
+        f"Supplier: {supplier}\nDate: 2026-12-19\nAmount: 125000 CDF\n{details}"
+    )
+    assert invoice["category"] == "mazout"
+    assert invoice["litres"] == expected

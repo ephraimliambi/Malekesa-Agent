@@ -49,8 +49,8 @@ def enqueue(message, db_path=DEFAULT_DB_PATH):
         """, (message.message_id, json.dumps(asdict(message))))
 
 
-def parse_file(path):
-    """Inspect saved content without performing financial extraction."""
+def parse_file(path, message_text=""):
+    """Inspect saved content and extract invoices from PDF text."""
     if path.suffix == ".pdf":
         with path.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != path.stem:
@@ -61,7 +61,7 @@ def parse_file(path):
                 raise ValueError("Unsupported PDF")
             text = "\n".join(page.extract_text() or "" for page in pdf.pages)
             return {"pages": len(pdf.pages), "characters": len(text),
-                    "invoice": approvals.extract_invoice(text)}
+                    "invoice": approvals.extract_invoice(text, message_text)}
 
     expected = {".jpg": "JPEG", ".png": "PNG"}[path.suffix]
     with Image.open(path, formats=[expected]) as image:
@@ -96,7 +96,8 @@ def advance(job, client, directory, db):
 
     if job["stage"] == "parse":
         try:
-            summary = json.dumps(parse_file(Path(path)))
+            message_text = "\n".join(filter(None, (message.text, message.caption)))
+            summary = json.dumps(parse_file(Path(path), message_text))
         except FileNotFoundError:
             return "download", None, None
         except PermissionError:
