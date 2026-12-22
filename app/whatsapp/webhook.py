@@ -2,7 +2,6 @@
 
 MALEKESA AGENT
 
-
 Module:
     WhatsApp Webhook
 
@@ -20,6 +19,7 @@ Responsibilities:
     5. Extract incoming WhatsApp message events.
     6. Route incoming messages via app/whatsapp/messages.py.
     7. Provide a service health endpoint.
+    8. Provide Telegram webhook endpoint.
 
 """
 
@@ -27,6 +27,9 @@ import os
 import hmac
 import hashlib
 import logging
+import json
+import urllib.request
+import urllib.error
 
 from flask import Flask, request, jsonify
 import sqlite3
@@ -45,7 +48,6 @@ class WebhookApp(Flask):
         # Flask's default exception logger includes raw exception text.
         self.logger.error("Unhandled webhook error.")
 
-
 app = WebhookApp(__name__)
 
 from app.whatsapp.log_safety import configure_logging
@@ -56,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN")
 APP_SECRET = os.getenv("META_APP_SECRET")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 
 # --------------------------------------------------
 # SECURITY: VERIFY META SIGNATURE
@@ -269,6 +272,45 @@ def dispatch_reply(result: RoutingResult) -> None:
             connection.commit()
         raise
 
+# --------------------------------------------------
+# TELEGRAM WEBHOOK
+# --------------------------------------------------
+
+def send_telegram_message(chat_id, text):
+    if not TELEGRAM_BOT_TOKEN:
+        logger.warning("TELEGRAM_BOT_TOKEN not set")
+        return
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=15)
+    except (urllib.error.URLError, OSError) as e:
+        logger.warning("Telegram send failed.")
+
+@app.route("/telegram", methods=["POST"])
+def telegram_webhook():
+    data = request.get_json(silent=True) or {}
+    message = data.get("message") or {}
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
+    text = message.get("text") or ""
+    document = message.get("document")
+
+    if not chat_id:
+        return jsonify({"ok": True}), 200
+
+    if text.startswith("/start"):
+        send_telegram_message(chat_id, f"Malekesa Agent is live on Telegram boss\nYour chat ID is: {chat_id}\nNow send me a PDF or type balance")
+    elif document:
+        file_name = document.get("file_name", "document")
+        send_telegram_message(chat_id, f"PDF received: {file_name}\nProcessing Malekesa brain next step...")
+    elif text:
+        send_telegram_message(chat_id, f"Malekesa received: {text}")
+    else:
+        send_telegram_message(chat_id, "Malekesa received your message")
+
+    return jsonify({"ok": True}), 200
 
 # --------------------------------------------------
 # HEALTH CHECK
