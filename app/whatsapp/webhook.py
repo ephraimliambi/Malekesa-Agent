@@ -233,7 +233,10 @@ def telegram_webhook():
                         break
             except ImportError:
                 import io
-                from PyPDF2 import PdfReader
+                try:
+                    from pypdf import PdfReader
+                except ImportError:
+                    from PyPDF2 import PdfReader
                 reader = PdfReader(io.BytesIO(pdf_bytes))
                 pages = len(reader.pages)
                 for p in reader.pages[:3]:
