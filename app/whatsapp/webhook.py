@@ -140,6 +140,12 @@ def dispatch_reply(result: RoutingResult) -> None:
             if message.phone_number_id and message.phone_number_id != os.getenv("WHATSAPP_PHONE_NUMBER_ID"):
                 return
             reply = weekly.weekly_report()
+        elif command in ("SOLDE", "STATUT"):
+            if recipient != approvals.owner_phone():
+                return
+            if message.phone_number_id and message.phone_number_id != os.getenv("WHATSAPP_PHONE_NUMBER_ID"):
+                return
+            reply = weekly.solde_report() if command == "SOLDE" else weekly.statut_report()
         elif command in ("YES", "NO"):
             if message.phone_number_id and message.phone_number_id != os.getenv("WHATSAPP_PHONE_NUMBER_ID"):
                 return
@@ -164,10 +170,6 @@ def dispatch_reply(result: RoutingResult) -> None:
             connection.execute("DELETE FROM processed_messages WHERE message_id = ?", (message.message_id,))
             connection.commit()
         raise
-
-# --------------------------------------------------
-# TELEGRAM WEBHOOK
-# --------------------------------------------------
 
 def send_telegram_message(chat_id, text):
     if not TELEGRAM_BOT_TOKEN:
@@ -248,10 +250,18 @@ def telegram_webhook():
         send_telegram_message(chat_id, f"Downloaded: {file_name}\nPages: {pages} | Size: {len(pdf_bytes)//1024} KB\nPreview:\n{preview[:600]}")
     elif text:
         reply = None
-        try:
-            reply = handlers.handle_command(text).response
-        except Exception:
-            reply = None
+        command = handlers.normalize_command(text)
+        if command == "SOLDE":
+            reply = weekly.solde_report()
+        elif command == "STATUT":
+            reply = weekly.statut_report()
+        elif command in ("SEMAINE", "REPORT THIS WEEK"):
+            reply = weekly.weekly_report()
+        else:
+            try:
+                reply = handlers.handle_command(text).response
+            except Exception:
+                reply = None
         if reply:
             send_telegram_message(chat_id, reply)
         else:
