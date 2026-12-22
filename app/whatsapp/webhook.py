@@ -178,15 +178,18 @@ def send_telegram_message(chat_id, text):
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     try:
         urllib.request.urlopen(req, timeout=15)
-    except Exception:
-        logger.warning("Telegram send failed.")
+    except Exception as e:
+        logger.warning(f"Telegram send failed: {type(e).__name__}")
 
 def download_telegram_file(file_id):
-    import ssl
+    import ssl, urllib.parse
     ctx = ssl._create_unverified_context()
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getFile?file_id={file_id}"
+    q = urllib.parse.urlencode({"file_id": file_id})
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getFile?{q}"
     with urllib.request.urlopen(url, timeout=30, context=ctx) as r:
         data = json.loads(r.read().decode())
+    if not data.get("ok"):
+        raise RuntimeError(f"getFile failed: {data.get('description')}")
     file_path = data["result"]["file_path"]
     dl_url = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}/{file_path}"
     with urllib.request.urlopen(dl_url, timeout=60, context=ctx) as r:
@@ -213,8 +216,13 @@ def telegram_webhook():
         send_telegram_message(chat_id, f"PDF received: {file_name}\nDownloading...")
         try:
             pdf_bytes = download_telegram_file(file_id)
-            pages = "?"
-            preview = ""
+        except Exception as e:
+            logger.warning(f"Telegram download failed: {type(e).__name__}: {e}")
+            send_telegram_message(chat_id, f"Download failed: {type(e).__name__}: {str(e)[:300]}")
+            return jsonify({"ok": True}), 200
+        pages = "?"
+        preview = ""
+        try:
             try:
                 import fitz
                 doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -230,10 +238,11 @@ def telegram_webhook():
                 pages = len(reader.pages)
                 for p in reader.pages[:3]:
                     preview += (p.extract_text() or "") + "\n"
-            send_telegram_message(chat_id, f"Downloaded: {file_name}\nPages: {pages} | Size: {len(pdf_bytes)//1024} KB\nPreview:\n{preview[:600]}")
-        except Exception:
-            logger.warning("Telegram PDF download failed.")
-            send_telegram_message(chat_id, f"PDF download failed: {file_name}")
+        except Exception as e:
+            logger.warning(f"Telegram extract failed: {type(e).__name__}: {e}")
+            send_telegram_message(chat_id, f"Downloaded OK: {file_name} | {len(pdf_bytes)//1024} KB\nExtract failed: {type(e).__name__}: {str(e)[:300]}")
+            return jsonify({"ok": True}), 200
+        send_telegram_message(chat_id, f"Downloaded: {file_name}\nPages: {pages} | Size: {len(pdf_bytes)//1024} KB\nPreview:\n{preview[:600]}")
     elif text:
         reply = None
         try:
