@@ -28,6 +28,8 @@ import hmac
 import hashlib
 import logging
 import json
+import threading
+import time
 import urllib.request
 import urllib.error
 
@@ -181,9 +183,11 @@ def send_telegram_message(chat_id, text):
     payload = json.dumps({"chat_id": chat_id, "text": text[:4000]}).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     try:
-        urllib.request.urlopen(req, timeout=15)
+        with urllib.request.urlopen(req, timeout=15):
+            return True
     except Exception as e:
         logger.warning(f"Telegram send failed: {type(e).__name__}")
+        return False
 
 def download_telegram_file(file_id):
     import ssl, urllib.parse
@@ -198,6 +202,98 @@ def download_telegram_file(file_id):
     dl_url = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}/{file_path}"
     with urllib.request.urlopen(dl_url, timeout=60, context=ctx) as r:
         return r.read()
+
+
+_ocr_lock = threading.Lock()
+_state_lock = threading.Lock()
+_processing = set()
+_completed = {}
+_busy_files = set()
+
+
+def _start_document(chat_id, update_id, document):
+    file_key = ("file", document.get("file_unique_id") or document.get("file_id"))
+    keys = {file_key}
+    if update_id is not None:
+        keys.add(("update", update_id))
+
+    with _state_lock:
+        now = time.monotonic()
+        for key, timestamp in list(_completed.items()):
+            if now - timestamp >= 600:
+                del _completed[key]
+        if any(key in _processing or key in _completed for key in keys):
+            return
+        if not _ocr_lock.acquire(blocking=False):
+            if update_id is not None:
+                _completed[("update", update_id)] = now
+            if file_key in _busy_files:
+                return
+            _busy_files.add(file_key)
+            try:
+                threading.Thread(target=send_telegram_message, daemon=True,
+                                 args=(chat_id, "OCR deja en cours, patiente...")).start()
+            except RuntimeError as exc:
+                logger.warning("Telegram notice failed (%s)", type(exc).__name__)
+            return
+        _processing.update(keys)
+    try:
+        threading.Thread(target=_process_document, daemon=True,
+                         args=(chat_id, document, keys)).start()
+    except Exception as exc:
+        _finish_document(keys, False)
+        logger.warning("Telegram thread failed (%s)", type(exc).__name__)
+
+
+def _finish_document(keys, success):
+    with _state_lock:
+        _processing.difference_update(keys)
+        now = time.monotonic()
+        for key in keys:
+            if success or key[0] == "update":
+                _completed[key] = now
+        _busy_files.clear()
+        _ocr_lock.release()
+
+
+def _process_document(chat_id, document, keys):
+    success = False
+    try:
+        content = download_telegram_file(document["file_id"])
+        digest = hashlib.sha256(content).hexdigest()
+        hash_key = ("sha256", digest)
+        with _state_lock:
+            if hash_key in _processing or hash_key in _completed:
+                return
+            keys.add(hash_key)
+            _processing.add(hash_key)
+        path = Path(DOWNLOAD_DIR) / f"{digest}.pdf"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        del content
+        send_telegram_message(chat_id, "OCR en cours")
+        parsed = media_worker.parse_file(path, telegram=True)
+        pages = parsed["pages"]
+        ocr = f"oui ({parsed['ocr_pages']}/{pages} pages)" if parsed["ocr_used"] else "non"
+        preview = parsed["text_preview"]
+        if not preview.strip():
+            preview = "(aucun texte trouve)"
+        reply = (
+            f"Downloaded: {document.get('file_name', 'document')}\nPages: {pages}\n"
+            f"OCR: {ocr}\nCharacters: {parsed['characters']}\nPreview:\n{preview}"
+        )
+        if parsed.get("invoice"):
+            reply += "\nInvoice: " + json.dumps(parsed["invoice"], ensure_ascii=False)
+        for offset in range(0, len(reply), 3500):
+            if send_telegram_message(chat_id, reply[offset:offset + 3500]) is False:
+                return
+        success = True
+    except Exception as exc:
+        logger.warning("Telegram PDF failed (%s)", type(exc).__name__)
+        send_telegram_message(chat_id, f"PDF failed: {type(exc).__name__}")
+    finally:
+        _finish_document(keys, success)
+
 
 @app.route("/telegram", methods=["POST"])
 def telegram_webhook():
@@ -215,31 +311,7 @@ def telegram_webhook():
     if text.startswith("/start"):
         send_telegram_message(chat_id, f"Malekesa Agent is live on Telegram boss\nYour chat ID is: {chat_id}\nNow send me a PDF or type balance")
     elif document:
-        file_name = document.get("file_name", "document")
-        file_id = document.get("file_id")
-        send_telegram_message(chat_id, f"PDF received: {file_name}\nDownloading...")
-        try:
-            pdf_bytes = download_telegram_file(file_id)
-            send_telegram_message(chat_id, "OCR en cours")
-            digest = hashlib.sha256(pdf_bytes).hexdigest()
-            saved_path = Path(DOWNLOAD_DIR) / f"{digest}.pdf"
-            saved_path.parent.mkdir(parents=True, exist_ok=True)
-            saved_path.write_bytes(pdf_bytes)
-            parsed = media_worker.parse_file(saved_path)
-            preview = parsed["text_preview"][:800].strip() or "(aucun texte trouve)"
-            reply = (
-                f"Downloaded: {file_name}\nPages: {parsed['pages']}\n"
-                f"Characters: {parsed['characters']}\nPreview:\n{preview}"
-            )
-            if parsed.get("invoice"):
-                reply += "\nInvoice: " + json.dumps(parsed["invoice"], ensure_ascii=False)
-        except Exception as exc:
-            logger.warning("Telegram PDF failed (%s)", type(exc).__name__)
-            detail = str(exc)
-            if TELEGRAM_BOT_TOKEN:
-                detail = detail.replace(TELEGRAM_BOT_TOKEN, "[redacted]")
-            reply = f"PDF failed: {type(exc).__name__}: {detail[:300]}"
-        send_telegram_message(chat_id, reply)
+        _start_document(chat_id, data.get('update_id'), document)
     elif text:
         reply = None
         command = handlers.normalize_command(text)

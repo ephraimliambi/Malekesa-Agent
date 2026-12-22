@@ -1,8 +1,9 @@
 """Persistent WhatsApp media queue. Run with python -m app.whatsapp.media_worker."""
+import gc
 import hashlib
-import io
 import json
 import logging
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -60,30 +61,39 @@ def _ocr_engine():
 def _ocr_image(image):
     try:
         import numpy as np
-        engine = _ocr_engine()
-        results, _ = engine(np.asarray(image.convert("RGB")))
+        image.thumbnail((1400, 1400))
+        with image.convert("RGB") as rgb:
+            array = np.asarray(rgb)
+        try:
+            results, _ = _ocr_engine()(array)
+        finally:
+            del array
         return "\n".join(item[1] for item in results or []).strip()
     except Exception as exc:
         logger.warning("Image OCR failed (%s)", type(exc).__name__)
         return ""
 
 
-def _ocr_pdf(pdf):
+def _ocr_pdf(pdf, limit):
     """Read embedded scans from the already validated strict reader."""
     texts = []
     try:
-        for page in pdf.pages:
-            for img in page.images:
-                with Image.open(io.BytesIO(img.data)) as image:
-                    if text := _ocr_image(image):
-                        texts.append(text)
+        for index in range(min(limit, len(pdf.pages))):
+            try:
+                for img in pdf.pages[index].images:
+                    with closing(img.image) as image:
+                        if text := _ocr_image(image):
+                            texts.append(text)
+                    del image, img
+            finally:
+                gc.collect()
     except Exception as exc:
         logger.warning("PDF OCR failed (%s)", type(exc).__name__)
         return ""
     return "\n".join(texts)
 
 
-def parse_file(path, message_text=""):
+def parse_file(path, message_text="", *, telegram=False):
     """Extract invoice data from native PDF text or scanned media."""
     if path.suffix == ".pdf":
         with path.open("rb") as stream:
@@ -94,10 +104,18 @@ def parse_file(path, message_text=""):
             if pdf.is_encrypted or not 1 <= len(pdf.pages) <= 200:
                 raise ValueError("Unsupported PDF")
             text = "\n".join(page.extract_text() or "" for page in pdf.pages)
-            if len(text.strip()) < 50:
-                text = _ocr_pdf(pdf) or text
+            use_ocr = len(text.strip()) < 50
+            limit = 0
+            if use_ocr:
+                setting = "TELEGRAM_OCR_MAX_PAGES" if telegram else "MEDIA_OCR_MAX_PAGES"
+                try:
+                    limit = max(1, int(os.getenv(setting, "5")))
+                except ValueError:
+                    limit = 5
+                text = _ocr_pdf(pdf, limit) or text
             return {"pages": len(pdf.pages), "characters": len(text),
-                    "text_preview": text[:2000],
+                    "ocr_used": use_ocr, "ocr_pages": min(limit, len(pdf.pages)),
+                    "text_preview": text if telegram else text[:2000],
                     "invoice": approvals.extract_invoice(text, message_text)}
 
     expected = {".jpg": "JPEG", ".png": "PNG"}[path.suffix]
@@ -106,9 +124,9 @@ def parse_file(path, message_text=""):
             raise ValueError("Unsupported image")
         image.verify()
     with Image.open(path, formats=[expected]) as image:
+        summary = {"width": image.width, "height": image.height}
         image.load()
         text = _ocr_image(image)
-        summary = {"width": image.width, "height": image.height}
         if text:
             summary["text_preview"] = text[:2000]
             summary["invoice"] = approvals.extract_invoice(text, message_text)
