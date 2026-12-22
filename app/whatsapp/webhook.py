@@ -34,9 +34,11 @@ import urllib.error
 from flask import Flask, request, jsonify
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 from app.whatsapp import approvals, handlers, media_worker, weekly
 from app.whatsapp.client import WhatsAppAPIError, WhatsAppClient
+from app.whatsapp.media import DOWNLOAD_DIR
 from app.whatsapp.messages import MessageRoute, RoutingResult, normalize_phone, process_messages
 
 class WebhookApp(Flask):
@@ -218,36 +220,26 @@ def telegram_webhook():
         send_telegram_message(chat_id, f"PDF received: {file_name}\nDownloading...")
         try:
             pdf_bytes = download_telegram_file(file_id)
-        except Exception as e:
-            logger.warning(f"Telegram download failed: {type(e).__name__}: {e}")
-            send_telegram_message(chat_id, f"Download failed: {type(e).__name__}: {str(e)[:300]}")
-            return jsonify({"ok": True}), 200
-        pages = "?"
-        preview = ""
-        try:
-            try:
-                import fitz
-                doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-                pages = doc.page_count
-                for page in doc:
-                    preview += page.get_text() + "\n"
-                    if len(preview) > 1000:
-                        break
-            except ImportError:
-                import io
-                try:
-                    from pypdf import PdfReader
-                except ImportError:
-                    from PyPDF2 import PdfReader
-                reader = PdfReader(io.BytesIO(pdf_bytes))
-                pages = len(reader.pages)
-                for p in reader.pages[:3]:
-                    preview += (p.extract_text() or "") + "\n"
-        except Exception as e:
-            logger.warning(f"Telegram extract failed: {type(e).__name__}: {e}")
-            send_telegram_message(chat_id, f"Downloaded OK: {file_name} | {len(pdf_bytes)//1024} KB\nExtract failed: {type(e).__name__}: {str(e)[:300]}")
-            return jsonify({"ok": True}), 200
-        send_telegram_message(chat_id, f"Downloaded: {file_name}\nPages: {pages} | Size: {len(pdf_bytes)//1024} KB\nPreview:\n{preview[:600]}")
+            send_telegram_message(chat_id, "OCR en cours")
+            digest = hashlib.sha256(pdf_bytes).hexdigest()
+            saved_path = Path(DOWNLOAD_DIR) / f"{digest}.pdf"
+            saved_path.parent.mkdir(parents=True, exist_ok=True)
+            saved_path.write_bytes(pdf_bytes)
+            parsed = media_worker.parse_file(saved_path)
+            preview = parsed["text_preview"][:800].strip() or "(aucun texte trouve)"
+            reply = (
+                f"Downloaded: {file_name}\nPages: {parsed['pages']}\n"
+                f"Characters: {parsed['characters']}\nPreview:\n{preview}"
+            )
+            if parsed.get("invoice"):
+                reply += "\nInvoice: " + json.dumps(parsed["invoice"], ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("Telegram PDF failed (%s)", type(exc).__name__)
+            detail = str(exc)
+            if TELEGRAM_BOT_TOKEN:
+                detail = detail.replace(TELEGRAM_BOT_TOKEN, "[redacted]")
+            reply = f"PDF failed: {type(exc).__name__}: {detail[:300]}"
+        send_telegram_message(chat_id, reply)
     elif text:
         reply = None
         command = handlers.normalize_command(text)

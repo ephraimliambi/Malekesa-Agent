@@ -1,11 +1,13 @@
 """Persistent WhatsApp media queue. Run with python -m app.whatsapp.media_worker."""
 import hashlib
+import io
 import json
 import logging
 import sqlite3
 import time
 from contextlib import closing
 from dataclasses import asdict
+from functools import cache
 from pathlib import Path
 
 from PIL import Image
@@ -49,8 +51,40 @@ def enqueue(message, db_path=DEFAULT_DB_PATH):
         """, (message.message_id, json.dumps(asdict(message))))
 
 
+@cache
+def _ocr_engine():
+    from rapidocr_onnxruntime import RapidOCR
+    return RapidOCR()
+
+
+def _ocr_image(image):
+    try:
+        import numpy as np
+        engine = _ocr_engine()
+        results, _ = engine(np.asarray(image.convert("RGB")))
+        return "\n".join(item[1] for item in results or []).strip()
+    except Exception as exc:
+        logger.warning("Image OCR failed (%s)", type(exc).__name__)
+        return ""
+
+
+def _ocr_pdf(pdf):
+    """Read embedded scans from the already validated strict reader."""
+    texts = []
+    try:
+        for page in pdf.pages:
+            for img in page.images:
+                with Image.open(io.BytesIO(img.data)) as image:
+                    if text := _ocr_image(image):
+                        texts.append(text)
+    except Exception as exc:
+        logger.warning("PDF OCR failed (%s)", type(exc).__name__)
+        return ""
+    return "\n".join(texts)
+
+
 def parse_file(path, message_text=""):
-    """Inspect saved content and extract invoices from PDF text."""
+    """Extract invoice data from native PDF text or scanned media."""
     if path.suffix == ".pdf":
         with path.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != path.stem:
@@ -60,7 +94,10 @@ def parse_file(path, message_text=""):
             if pdf.is_encrypted or not 1 <= len(pdf.pages) <= 200:
                 raise ValueError("Unsupported PDF")
             text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+            if len(text.strip()) < 50:
+                text = _ocr_pdf(pdf) or text
             return {"pages": len(pdf.pages), "characters": len(text),
+                    "text_preview": text[:2000],
                     "invoice": approvals.extract_invoice(text, message_text)}
 
     expected = {".jpg": "JPEG", ".png": "PNG"}[path.suffix]
@@ -70,7 +107,12 @@ def parse_file(path, message_text=""):
         image.verify()
     with Image.open(path, formats=[expected]) as image:
         image.load()
-        return {"width": image.width, "height": image.height}
+        text = _ocr_image(image)
+        summary = {"width": image.width, "height": image.height}
+        if text:
+            summary["text_preview"] = text[:2000]
+            summary["invoice"] = approvals.extract_invoice(text, message_text)
+        return summary
 
 
 def advance(job, client, directory, db):
