@@ -274,6 +274,17 @@ def _process_document(chat_id, document, keys):
         send_telegram_message(chat_id, "OCR en cours")
         parsed = media_worker.parse_file(path, telegram=True)
         pages = parsed["pages"]
+        failed = parsed.get("failed_pages", [])
+        skipped = parsed.get("skipped_pages", [])
+        if failed or skipped:
+            reply = (f"PDF reçu ({pages} pages). Qualité OCR faible ou analyse incomplète. "
+                     f"Validation manuelle nécessaire. OCR réussi : {parsed['ocr_pages']}/{pages}.")
+            if failed:
+                reply += "\nPages en échec : " + ", ".join(map(str, failed))
+            if skipped:
+                reply += "\nPages non traitées : " + ", ".join(map(str, skipped))
+            success = send_telegram_message(chat_id, reply) is not False
+            return
         ocr = f"oui ({parsed['ocr_pages']}/{pages} pages)" if parsed["ocr_used"] else "non"
         preview = parsed["text_preview"]
         if not preview.strip():

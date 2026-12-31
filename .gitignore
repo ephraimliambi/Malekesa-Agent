@@ -99,3 +99,12 @@ dist/
 # ==========================================
 # END OF GITIGNORE
 # ==========================================
+
+test_files/*.pdf
+*.ocr.json
+.venv-ocr/
+pytest-cache-files-*/
+pytest-of-*/
+pytest-tmp*/
+.pytest_tmp*/
+*Rizrie*.pdf

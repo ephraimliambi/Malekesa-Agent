@@ -6,6 +6,8 @@ import logging
 import os
 import sqlite3
 import time
+import tempfile
+from statistics import mean
 from contextlib import closing
 from dataclasses import asdict
 from functools import cache
@@ -15,6 +17,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 from . import approvals
+from .ocr_quality import assess
 from .client import WhatsAppAPIError, WhatsAppClient
 from .handlers import DEFAULT_DB_PATH
 from .media import DOWNLOAD_DIR, MediaError, MediaTransferError, download_media
@@ -68,29 +71,41 @@ def _ocr_image(image):
             results, _ = _ocr_engine()(array)
         finally:
             del array
-        return "\n".join(item[1] for item in results or []).strip()
+        return [(item[1], float(item[2])) for item in results or []]
     except Exception as exc:
         logger.warning("Image OCR failed (%s)", type(exc).__name__)
-        return ""
+        return []
 
 
-def _ocr_pdf(pdf, limit):
-    """Read embedded scans from the already validated strict reader."""
-    texts = []
+def _ocr_page(page):
+    items = []
+    incomplete = False
     try:
-        for index in range(min(limit, len(pdf.pages))):
-            try:
-                for img in pdf.pages[index].images:
-                    with closing(img.image) as image:
-                        if text := _ocr_image(image):
-                            texts.append(text)
-                    del image, img
-            finally:
-                gc.collect()
+        for img in page.images:
+            with closing(img.image) as image:
+                words = _ocr_image(image)
+                incomplete |= not words
+                items.extend(words)
+            del image, img
     except Exception as exc:
+        incomplete = True
         logger.warning("PDF OCR failed (%s)", type(exc).__name__)
-        return ""
-    return "\n".join(texts)
+    finally:
+        gc.collect()
+    result = assess("\n".join(t for t, _ in items).strip(),
+                    100 * mean(c for _, c in items) if items else None)
+    if incomplete:
+        result["passed"] = False
+        result["reasons"].append("incomplete")
+    return result
+
+
+def _save_audit(path, pages):
+    # Private download directory. Never include raw rejected text in replies or job summaries.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     delete=False) as out:
+        json.dump(pages, out, ensure_ascii=False)
+    os.replace(out.name, path.with_suffix(".ocr.json"))
 
 
 def parse_file(path, message_text="", *, telegram=False):
@@ -105,18 +120,24 @@ def parse_file(path, message_text="", *, telegram=False):
                 raise ValueError("Unsupported PDF")
             text = "\n".join(page.extract_text() or "" for page in pdf.pages)
             use_ocr = len(text.strip()) < 50
-            limit = 0
+            pages, failed, skipped = [], [], []
             if use_ocr:
                 setting = "TELEGRAM_OCR_MAX_PAGES" if telegram else "MEDIA_OCR_MAX_PAGES"
                 try:
                     limit = max(1, int(os.getenv(setting, "5")))
                 except ValueError:
                     limit = 5
-                text = _ocr_pdf(pdf, limit) or text
+                pages = [_ocr_page(pdf.pages[i]) for i in range(min(limit, len(pdf.pages)))]
+                _save_audit(path, pages)
+                failed = [i for i, page in enumerate(pages, 1) if not page["passed"]]
+                skipped = list(range(len(pages) + 1, len(pdf.pages) + 1))
+                text = "\n".join(page["text"] for page in pages if page["text"])
+            safe = not failed and not skipped
             return {"pages": len(pdf.pages), "characters": len(text),
-                    "ocr_used": use_ocr, "ocr_pages": min(limit, len(pdf.pages)),
-                    "text_preview": text if telegram else text[:2000],
-                    "invoice": approvals.extract_invoice(text, message_text)}
+                    "ocr_used": use_ocr, "ocr_pages": len(pages) - len(failed),
+                    "failed_pages": failed, "skipped_pages": skipped,
+                    "text_preview": "" if not safe else (text if telegram else text[:2000]),
+                    "invoice": approvals.extract_invoice(text, message_text) if safe else None}
 
     expected = {".jpg": "JPEG", ".png": "PNG"}[path.suffix]
     with Image.open(path, formats=[expected]) as image:
@@ -126,8 +147,11 @@ def parse_file(path, message_text="", *, telegram=False):
     with Image.open(path, formats=[expected]) as image:
         summary = {"width": image.width, "height": image.height}
         image.load()
-        text = _ocr_image(image)
-        if text:
+        items = _ocr_image(image)
+        text = "\n".join(t for t, _ in items).strip()
+        page = assess(text, 100 * mean(c for _, c in items) if items else None)
+        _save_audit(path, [page])
+        if page["passed"]:
             summary["text_preview"] = text[:2000]
             summary["invoice"] = approvals.extract_invoice(text, message_text)
         return summary

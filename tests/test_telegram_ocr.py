@@ -73,13 +73,15 @@ def test_scan_size_and_page_limits(monkeypatch, tmp_path):
 
     def recognize(array):
         shapes.append(array.shape)
-        return [(None, "x" * 1000)], None
+        return [(None, "x" * 1000, .99)], None
 
     monkeypatch.setattr(media_worker, "_ocr_engine", lambda: recognize)
     monkeypatch.delenv("TELEGRAM_OCR_MAX_PAGES", raising=False)
     monkeypatch.setenv("MEDIA_OCR_MAX_PAGES", "2")
     result = media_worker.parse_file(path, telegram=True)
-    assert result["pages"] == 6 and result["ocr_pages"] == 5
-    assert len(result["text_preview"]) == 5004
-    assert media_worker.parse_file(path)["ocr_pages"] == 2
+    assert result["pages"] == 6 and result["ocr_pages"] == 0
+    assert result["failed_pages"] == [1, 2, 3, 4, 5]
+    assert result["skipped_pages"] == [6]
+    assert result["characters"] == 5004 and not result["text_preview"]
+    assert media_worker.parse_file(path)["failed_pages"] == [1, 2]
     assert shapes == [(200, 1400, 3)] * 7
